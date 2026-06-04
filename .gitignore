@@ -25,3 +25,9 @@ Thumbs.db
 # Project-specific CLI workspace/artifacts
 .antigravitycli/
 initial_dashboard.png
+
+# Coverage
+.coverage
+*.coverage
+htmlcov/
+
