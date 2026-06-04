@@ -18,6 +18,10 @@ export class KlarlensApp extends LitElement {
   private ws: WebSocket | null = null;
 
   static styles = css`
+    * {
+      box-sizing: border-box;
+    }
+
     :host {
       display: grid;
       grid-template-columns: 240px 1fr;
@@ -26,6 +30,7 @@ export class KlarlensApp extends LitElement {
       background-color: var(--bg-app);
       color: var(--color-text);
       overflow: hidden;
+      box-sizing: border-box;
     }
 
     /* Sidebar Styles */
@@ -37,6 +42,7 @@ export class KlarlensApp extends LitElement {
       justify-content: space-between;
       padding: 1.5rem 1rem;
       height: 100%;
+      box-sizing: border-box;
     }
 
     .logo-container {
