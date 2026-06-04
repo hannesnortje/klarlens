@@ -106,3 +106,80 @@ class Rubric(Base):
     is_active = Column(Boolean, nullable=False, default=False, index=True)
     
     created_at = Column(DateTime, server_default=func.now())
+
+
+class RawCRMDeal(Base):
+    """
+    Lake Layer: Raw, schema-less representation of ingested CRM deals/leads.
+    """
+    __tablename__ = "raw_crm_deals"
+    __table_args__ = {"schema": RAW_SCHEMA}
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    source_id = Column(String(100), nullable=False, index=True) # e.g. "hubspot_sync"
+    deal_id = Column(String(500), nullable=True, index=True) # external CRM ID
+    received_at = Column(DateTime, nullable=False, index=True)
+    payload = Column(JSONB, nullable=False) # Untransformed JSON (deal title, description, company, value, contacts)
+    status = Column(String(50), nullable=False, default="unprocessed", index=True) # unprocessed, processed, failed, filtered
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime, server_default=func.now())
+
+    pool_deal = relationship("CRMDeal", back_populates="raw_deal", uselist=False)
+
+
+class CRMDeal(Base):
+    """
+    Pool Layer: Structured, typed, vectorized database of CRM deals.
+    """
+    __tablename__ = "crm_deals"
+    __table_args__ = {"schema": POOL_SCHEMA}
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    raw_crm_deal_id = Column(UUID(as_uuid=True), ForeignKey(f"{RAW_SCHEMA}.raw_crm_deals.id", ondelete="SET NULL"), nullable=True)
+    
+    # Typed fields
+    title = Column(String(1000), nullable=False)
+    company = Column(String(500), nullable=False, index=True)
+    contact_name = Column(String(500), nullable=True)
+    deal_value = Column(Float, nullable=True) # in EUR/USD
+    deal_stage = Column(String(100), nullable=True, index=True) # Lead, Proposal, Negotiation
+    notes = Column(Text, nullable=False) # raw customer/deal notes
+    
+    # Classification & triage (Stage B results)
+    category = Column(String(100), nullable=True, index=True)
+    sender_intent = Column(Text, nullable=True) # customer intent
+    is_business_opportunity = Column(Boolean, nullable=False, default=False, index=True)
+    urgency = Column(Integer, nullable=True)
+    summary = Column(Text, nullable=True)
+    suggested_action = Column(Text, nullable=True)
+    confidence = Column(Float, nullable=True)
+    
+    # Vector embedding of notes for similarity search
+    embedding = Column(Vector(384), nullable=True)
+    
+    reviewed = Column(Boolean, nullable=False, default=False, index=True)
+    
+    created_at = Column(DateTime, server_default=func.now())
+
+    raw_deal = relationship("RawCRMDeal", back_populates="pool_deal")
+    # PII mapping for CRM deals
+    pii_mappings = relationship("CRMPIIMapping", back_populates="deal", cascade="all, delete-orphan")
+
+
+class CRMPIIMapping(Base):
+    """
+    Reversible PII mapping store for CRM Deal notes.
+    """
+    __tablename__ = "crm_pii_mappings"
+    __table_args__ = {"schema": POOL_SCHEMA}
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    crm_deal_id = Column(UUID(as_uuid=True), ForeignKey(f"{POOL_SCHEMA}.crm_deals.id", ondelete="CASCADE"), nullable=False)
+    
+    token = Column(String(100), nullable=False, index=True)
+    encrypted_value = Column(Text, nullable=False)
+    entity_type = Column(String(100), nullable=False)
+    
+    created_at = Column(DateTime, server_default=func.now())
+
+    deal = relationship("CRMDeal", back_populates="pii_mappings")

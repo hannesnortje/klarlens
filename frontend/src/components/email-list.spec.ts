@@ -49,16 +49,16 @@ describe('email-list component', () => {
           if (this.onopen) this.onopen();
         }, 0);
       }
-      send(data: string) {}
+      send() {}
       close() {
         this.readyState = 3; // CLOSED
         if (this.onclose) this.onclose();
       }
     }
-    global.WebSocket = MockWebSocket as any;
+    (window as any).WebSocket = MockWebSocket as any;
 
     // Mock global fetch
-    global.fetch = vi.fn().mockImplementation((url: string) => {
+    window.fetch = vi.fn().mockImplementation((url: string) => {
       if (url.includes('/api/v1/emails/')) {
         return Promise.resolve({
           ok: true,
@@ -97,7 +97,7 @@ describe('email-list component', () => {
   });
 
   test('renders email list correctly and fetches data', async () => {
-    expect(global.fetch).toHaveBeenCalled();
+    expect(window.fetch).toHaveBeenCalled();
     // Allow macro task queue to resolve async fetch and state update
     await new Promise((resolve) => setTimeout(resolve, 50));
     await element.updateComplete;

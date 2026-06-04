@@ -8,7 +8,7 @@ from sqlalchemy import select
 from presidio_analyzer import AnalyzerEngine, RecognizerResult
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 
-from lake.models import PIIMapping
+from lake.models import PIIMapping, CRMPIIMapping
 
 # Configure Presidio to use downloaded small models
 PRESIDIO_CONFIG = {
@@ -89,13 +89,16 @@ class PIIGateway:
                 
         return merged
 
-    async def anonymize(self, text: str, email_id: uuid.UUID, db_session: AsyncSession) -> str:
+    async def anonymize(self, text: str, record_id: uuid.UUID, db_session: AsyncSession, mapping_model=None) -> str:
         """
         Scan text for PII (PERSON, EMAIL_ADDRESS, PHONE_NUMBER, LOCATION).
         Replaces detected names with encrypted tokens and saves mapping to DB.
         """
         if not text.strip():
             return text
+
+        if mapping_model is None:
+            mapping_model = PIIMapping
 
         # Analyze in both English and German to catch entities in mixed business mail
         results_de = self.analyzer.analyze(text=text, language="de", entities=["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER"])
@@ -123,7 +126,7 @@ class PIIGateway:
             }
             entity_label = label_map.get(res.entity_type, "ENTITY")
             
-            # Check if this exact text was already anonymized in this mail
+            # Check if this exact text was already anonymized in this mail/record
             cache_key = (original_val, entity_label)
             if cache_key in tokens_cache:
                 token = tokens_cache[cache_key]
@@ -136,13 +139,18 @@ class PIIGateway:
                 # Encrypt original value
                 encrypted_val = self.encrypt(original_val)
                 
-                # Build DB Model
-                mapping = PIIMapping(
-                    email_id=email_id,
-                    token=token,
-                    encrypted_value=encrypted_val,
-                    entity_type=entity_label
-                )
+                # Build DB Model dynamically
+                mapping_args = {
+                    "token": token,
+                    "encrypted_value": encrypted_val,
+                    "entity_type": entity_label
+                }
+                if mapping_model == PIIMapping:
+                    mapping_args["email_id"] = record_id
+                else:
+                    mapping_args["crm_deal_id"] = record_id
+                    
+                mapping = mapping_model(**mapping_args)
                 new_mappings.append(mapping)
                 
             # Replace character slice with token
@@ -155,15 +163,22 @@ class PIIGateway:
             
         return "".join(mutable_text)
 
-    async def deanonymize(self, text: str, email_id: uuid.UUID, db_session: AsyncSession) -> str:
+    async def deanonymize(self, text: str, record_id: uuid.UUID, db_session: AsyncSession, mapping_model=None) -> str:
         """
-        Re-hydrate tokens in text back to original values by querying pii_mappings.
+        Re-hydrate tokens in text back to original values by querying the mapping database table.
         """
         if not text:
             return text
 
-        # Query all token mappings for this email
-        stmt = select(PIIMapping).where(PIIMapping.email_id == email_id)
+        if mapping_model is None:
+            mapping_model = PIIMapping
+
+        # Query all token mappings for this record
+        if mapping_model == PIIMapping:
+            stmt = select(mapping_model).where(mapping_model.email_id == record_id)
+        else:
+            stmt = select(mapping_model).where(mapping_model.crm_deal_id == record_id)
+
         result = await db_session.execute(stmt)
         mappings = result.scalars().all()
 
@@ -179,6 +194,6 @@ class PIIGateway:
                 decrypted_val = self.decrypt(m.encrypted_value)
                 de_text = de_text.replace(m.token, decrypted_val)
             except Exception as e:
-                print(f"Failed to decrypt PII token {m.token} for email {email_id}: {e}")
+                print(f"Failed to decrypt PII token {m.token} for record {record_id}: {e}")
                 
         return de_text

@@ -6,12 +6,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from lake.models import RawEmail, Email, Rubric
 from gateway.pii import PIIGateway
-from providers.llm import GeminiProvider
+from providers.llm import get_llm_provider, get_llm_mode
 from api.schemas import CleanEmail, StageBEvaluation
 
 # Initialize Gateway & Provider
 pii_gateway = PIIGateway()
-llm_provider = GeminiProvider()
+llm_provider = get_llm_provider()
 
 # Regex rules for Stage A automated email filtering
 AUTOMATED_SENDERS = [
@@ -136,9 +136,12 @@ async def run_triage_pipeline(raw_email_id: uuid.UUID, db_session: AsyncSession)
         # Add pool_email to session first so SQLAlchemy's unit of work resolves foreign key ordering
         db_session.add(pool_email)
 
-        # STAGE B: Reversible PII Anonymization
-        # Anonymize body before sending to cloud LLM
-        anonymized_body = await pii_gateway.anonymize(body, pool_email.id, db_session)
+        # STAGE B: Reversible PII Anonymization (only if not local-only)
+        llm_mode = get_llm_mode()
+        if llm_mode == "local":
+            anonymized_body = body
+        else:
+            anonymized_body = await pii_gateway.anonymize(body, pool_email.id, db_session)
 
         # Build rubric instructions prompt
         categories_desc = "\n".join([f"- {cat['name']}: {cat['description']}" for cat in active_rubric.categories])
@@ -156,10 +159,15 @@ Rule for determining if it is a project opportunity:
             rubric_prompt=rubric_prompt
         )
 
-        # STAGE B: Re-hydration (Deanonymize PII placeholders in output text)
-        de_summary = await pii_gateway.deanonymize(evaluation.summary, pool_email.id, db_session)
-        de_action = await pii_gateway.deanonymize(evaluation.suggested_action, pool_email.id, db_session)
-        de_intent = await pii_gateway.deanonymize(evaluation.sender_intent, pool_email.id, db_session)
+        # STAGE B: Re-hydration (only if not local-only)
+        if llm_mode == "local":
+            de_summary = evaluation.summary
+            de_action = evaluation.suggested_action
+            de_intent = evaluation.sender_intent
+        else:
+            de_summary = await pii_gateway.deanonymize(evaluation.summary, pool_email.id, db_session)
+            de_action = await pii_gateway.deanonymize(evaluation.suggested_action, pool_email.id, db_session)
+            de_intent = await pii_gateway.deanonymize(evaluation.sender_intent, pool_email.id, db_session)
 
         # Populate Pool Model
         pool_email.category = evaluation.category

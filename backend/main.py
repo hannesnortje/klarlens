@@ -9,6 +9,7 @@ from api.router_rubrics import router as rubrics_router
 from api.router_jobs import router as jobs_router
 from api.websocket import router as ws_router, listen_to_redis_pubsub
 from api.router_metrics import router as metrics_router
+from api.router_crm import router as crm_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -51,6 +52,7 @@ app.include_router(emails_router, prefix="/api/v1")
 app.include_router(rubrics_router, prefix="/api/v1")
 app.include_router(jobs_router, prefix="/api/v1")
 app.include_router(metrics_router, prefix="/api/v1")
+app.include_router(crm_router, prefix="/api/v1")
 
 # Register WebSockets Router
 app.include_router(ws_router)

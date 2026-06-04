@@ -37,6 +37,15 @@ services:
     volumes:
       - minio_data:/data
 
+  ollama:
+    image: ollama/ollama:latest
+    container_name: klarlens-ollama
+    restart: always
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
   backend:
     build:
       context: ./backend
@@ -56,6 +65,10 @@ services:
       - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-minioadmin}
       - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-minioadmin}
       - AES_ENCRYPTION_KEY=${AES_ENCRYPTION_KEY}
+      - LLM_MODE=${LLM_MODE:-online}
+      - OLLAMA_URL=${OLLAMA_URL:-http://ollama:11434}
+      - LOCAL_MODEL=${LOCAL_MODEL:-gemma2}
+      - LOCAL_EMBEDDING_MODEL=${LOCAL_EMBEDDING_MODEL:-nomic-embed-text}
     depends_on:
       - db
       - redis
@@ -78,6 +91,10 @@ services:
       - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-minioadmin}
       - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-minioadmin}
       - AES_ENCRYPTION_KEY=${AES_ENCRYPTION_KEY}
+      - LLM_MODE=${LLM_MODE:-online}
+      - OLLAMA_URL=${OLLAMA_URL:-http://ollama:11434}
+      - LOCAL_MODEL=${LOCAL_MODEL:-gemma2}
+      - LOCAL_EMBEDDING_MODEL=${LOCAL_EMBEDDING_MODEL:-nomic-embed-text}
     depends_on:
       - db
       - redis
@@ -87,3 +104,4 @@ volumes:
   postgres_data:
   redis_data:
   minio_data:
+  ollama_data:

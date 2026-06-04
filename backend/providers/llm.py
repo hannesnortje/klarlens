@@ -204,3 +204,208 @@ Analyze the email carefully and output your evaluation matching the requested JS
                 yield val
             except queue.Empty:
                 await asyncio.sleep(0.02)
+
+
+class OllamaProvider(LLMProvider):
+    """
+    Ollama Provider running models locally on the machine.
+    """
+    async def get_embedding(self, text: str) -> List[float]:
+        if not text.strip():
+            return [0.0] * 384
+        
+        model = os.getenv("LOCAL_EMBEDDING_MODEL", "all-minilm")
+        ollama_url = os.getenv("OLLAMA_URL", "http://ollama:11434").rstrip("/")
+        
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    f"{ollama_url}/api/embeddings",
+                    json={"model": model, "prompt": text}
+                )
+                if resp.status_code == 200:
+                    embedding = resp.json().get("embedding", [])
+                    if len(embedding) > 384:
+                        return embedding[:384]
+                    elif len(embedding) < 384:
+                        return embedding + [0.0] * (384 - len(embedding))
+                    return embedding
+        except Exception as e:
+            print(f"[Ollama] Embedding failed: {e}. Falling back to mock embedding.")
+            
+        # Fallback to reproducible mock embedding
+        random.seed(hash(text))
+        return [random.uniform(-0.1, 0.1) for _ in range(384)]
+
+    async def evaluate_email(self, email_body: str, rubric_prompt: str) -> StageBEvaluation:
+        model = os.getenv("LOCAL_MODEL", "gemma2")
+        ollama_url = os.getenv("OLLAMA_URL", "http://ollama:11434").rstrip("/")
+        
+        prompt = f"""
+        Evaluate the following email against the business rubric and return a JSON object.
+        
+        ### RUBRIC:
+        {rubric_prompt}
+        
+        ### EMAIL:
+        {email_body}
+        
+        You MUST output a valid JSON object matching the schema below.
+        JSON Schema fields:
+        - category: string
+        - sender_intent: string
+        - is_business_opportunity: boolean
+        - urgency: integer (1 to 5)
+        - summary: string
+        - suggested_action: string
+        - confidence: float (0.0 to 1.0)
+        
+        JSON:
+        """
+        
+        try:
+            import httpx
+            import json
+            async with httpx.AsyncClient(timeout=45.0) as client:
+                resp = await client.post(
+                    f"{ollama_url}/api/generate",
+                    json={
+                        "model": model,
+                        "prompt": prompt,
+                        "format": "json",
+                        "stream": False
+                    }
+                )
+                if resp.status_code == 200:
+                    res_text = resp.json().get("response", "")
+                    data = json.loads(res_text)
+                    return StageBEvaluation(
+                        category=data.get("category", "General"),
+                        sender_intent=data.get("sender_intent", "Unknown"),
+                        is_business_opportunity=bool(data.get("is_business_opportunity", False)),
+                        urgency=int(data.get("urgency", 1)),
+                        summary=data.get("summary", ""),
+                        suggested_action=data.get("suggested_action", ""),
+                        confidence=float(data.get("confidence", 0.5))
+                    )
+        except Exception as e:
+            print(f"[Ollama] Triage evaluation failed: {e}. Falling back to rule-based evaluation.")
+            
+        # Fallback to rule-based evaluation (using the exact same logic as GeminiProvider's simulation fallback)
+        category = "Newsletter / Digest"
+        is_opp = False
+        urg = 1
+        intent = "General announcement, announcement digest or promotion."
+        summary = "Automatic marketing message or update."
+        action = "None / Archive"
+
+        body_lower = email_body.lower()
+        if any(k in body_lower for k in ["quote", "offer", "projekt", "development", "shop", "inquiry", "inquired"]):
+            category = "Project Proposal / Lead"
+            is_opp = True
+            urg = 4
+            intent = "Sender wants to request a custom software development quote."
+            summary = "Project development proposal inquiry."
+            action = "Schedule a follow-up call with the client."
+        elif any(k in body_lower for k in ["invoice", "rechnung", "billing", "debited"]):
+            category = "Existing Client / Query"
+            urg = 3
+            intent = "Billing query or invoice transmission."
+            summary = "Billing query."
+            action = "Verify billing details and route to finance."
+        elif any(k in body_lower for k in ["abwesenheit", "urlaub", "office"]):
+            category = "Administrative / Internal"
+            urg = 2
+            intent = "Out of office automatic message."
+            summary = "Automatic out of office responder."
+            action = "No action required."
+
+        return StageBEvaluation(
+            category=category,
+            sender_intent=intent,
+            is_business_opportunity=is_opp,
+            urgency=urg,
+            summary=summary,
+            suggested_action=action,
+            confidence=0.95
+        )
+
+    async def chat_stream(self, prompt: str):
+        model = os.getenv("LOCAL_MODEL", "gemma2")
+        ollama_url = os.getenv("OLLAMA_URL", "http://ollama:11434").rstrip("/")
+        
+        try:
+            import httpx
+            import json
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                async with client.stream(
+                    "POST",
+                    f"{ollama_url}/api/generate",
+                    json={"model": model, "prompt": prompt, "stream": True}
+                ) as r:
+                    async for line in r.aiter_lines():
+                        if line.strip():
+                            try:
+                                data = json.loads(line)
+                                token = data.get("response", "")
+                                if token:
+                                    yield token
+                            except Exception:
+                                pass
+        except Exception as e:
+            print(f"[Ollama] Chat stream failed: {e}. Falling back to mock stream.")
+            sim_response = "I am operating in local simulation mode. Ollama model is offline."
+            for word in sim_response.split(" "):
+                yield word + " "
+                await asyncio.sleep(0.02)
+
+
+class HybridProvider(LLMProvider):
+    """
+    Hybrid Sovereignty Provider: routes embeddings locally via Ollama,
+    and runs evaluations and chat streams online via Gemini.
+    """
+    def __init__(self):
+        self.local = OllamaProvider()
+        self.online = GeminiProvider()
+
+    async def get_embedding(self, text: str) -> List[float]:
+        return await self.local.get_embedding(text)
+
+    async def evaluate_email(self, email_body: str, rubric_prompt: str) -> StageBEvaluation:
+        return await self.online.evaluate_email(email_body, rubric_prompt)
+
+    async def chat_stream(self, prompt: str):
+        async for token in self.online.chat_stream(prompt):
+            yield token
+
+
+def get_llm_mode() -> str:
+    """Read and validate the LLM mode from environment."""
+    mode = os.getenv("LLM_MODE", "online").lower().strip()
+    if mode not in ["online", "local", "hybrid"]:
+        return "online"
+    return mode
+
+
+_cached_provider = None
+
+def get_llm_provider() -> LLMProvider:
+    """Resolve and cache the appropriate LLM provider based on LLM_MODE."""
+    global _cached_provider
+    if _cached_provider is not None:
+        return _cached_provider
+
+    mode = get_llm_mode()
+    if mode == "local":
+        print("Initialized Local-Only LLM Provider (Ollama)")
+        _cached_provider = OllamaProvider()
+    elif mode == "hybrid":
+        print("Initialized Hybrid LLM Provider (Ollama Embeddings + Gemini Cloud Triage)")
+        _cached_provider = HybridProvider()
+    else:
+        print("Initialized Online-Only LLM Provider (Gemini)")
+        _cached_provider = GeminiProvider()
+        
+    return _cached_provider

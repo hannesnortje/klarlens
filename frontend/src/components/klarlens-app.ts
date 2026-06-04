@@ -5,10 +5,11 @@ import './email-list';
 import './email-detail';
 import './rubric-editor';
 import './run-dashboard';
+import './crm-deals';
 
 @customElement('klarlens-app')
 export class KlarlensApp extends LitElement {
-  @state() private currentView: 'inbox' | 'rubrics' | 'jobs' = 'inbox';
+  @state() private currentView: 'inbox' | 'crm' | 'rubrics' | 'jobs' = 'inbox';
   @state() private selectedEmailId: string | null = null;
   @state() private notification: { subject: string; sender: string } | null = null;
   @state() private wsConnected = false;
@@ -252,7 +253,7 @@ export class KlarlensApp extends LitElement {
     }, 7000);
   }
 
-  private setView(view: 'inbox' | 'rubrics' | 'jobs') {
+  private setView(view: 'inbox' | 'crm' | 'rubrics' | 'jobs') {
     this.currentView = view;
     this.selectedEmailId = null;
   }
@@ -293,6 +294,19 @@ export class KlarlensApp extends LitElement {
                 <polyline points="3,6 12,13 21,6"></polyline>
               </svg>
               Inbox Triage
+            </div>
+
+            <div 
+              class="nav-item ${this.currentView === 'crm' ? 'active' : ''}" 
+              @click=${() => this.setView('crm')}
+            >
+              <svg viewBox="0 0 24 24">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v-2"></path>
+                <circle cx="9" cy="7" r="4"></circle>
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+              </svg>
+              CRM Leads
             </div>
             
             <div 
@@ -343,6 +357,10 @@ export class KlarlensApp extends LitElement {
                 @close-detail=${this.handleCloseDetail}
               ></email-list>
             ` 
+          : ''}
+
+        ${this.currentView === 'crm' 
+          ? html`<crm-deals></crm-deals>` 
           : ''}
           
         ${this.currentView === 'rubrics' 
