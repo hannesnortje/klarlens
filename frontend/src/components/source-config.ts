@@ -313,6 +313,22 @@ export class SourceConfig extends LitElement {
 
     .log-row.failed { color: var(--color-danger); }
     .log-row.completed { color: var(--color-success); }
+
+    @media (max-width: 768px) {
+      :host {
+        padding: 1rem;
+        height: auto;
+        overflow-y: auto;
+      }
+      .grid-container {
+        grid-template-columns: 1fr;
+      }
+      header {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.5rem;
+      }
+    }
   `;
 
   connectedCallback() {

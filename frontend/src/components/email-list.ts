@@ -309,6 +309,37 @@ export class EmailList extends LitElement {
     @keyframes spin {
       to { transform: rotate(360deg); }
     }
+
+    @media (max-width: 768px) {
+      :host {
+        padding: 1rem;
+        height: auto;
+        overflow-y: auto;
+      }
+      .main-layout {
+        flex-direction: column;
+        overflow: visible;
+        height: auto;
+      }
+      .left-col, .right-col {
+        flex: none;
+        width: 100%;
+        height: auto;
+        overflow: visible;
+      }
+      .right-col {
+        min-height: 400px;
+      }
+      header {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 1rem;
+      }
+      .filter-bar {
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+    }
   `;
 
   connectedCallback() {

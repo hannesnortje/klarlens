@@ -203,6 +203,53 @@ export class KlarlensApp extends LitElement {
       from { transform: translateY(-20px); opacity: 0; }
       to { transform: translateY(0); opacity: 1; }
     }
+
+    @media (max-width: 768px) {
+      :host {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto 1fr;
+        height: 100vh;
+      }
+      aside {
+        flex-direction: row;
+        width: 100%;
+        height: auto;
+        padding: 0.75rem 1rem;
+        border-right: none;
+        border-bottom: 1px solid var(--border-color);
+        gap: 1rem;
+        align-items: center;
+      }
+      .logo-container {
+        margin-bottom: 0;
+        padding-left: 0;
+      }
+      .logo-text, .logo-badge {
+        display: none;
+      }
+      nav {
+        flex-direction: row;
+        overflow-x: auto;
+        white-space: nowrap;
+        gap: 0.25rem;
+        padding-bottom: 0;
+        width: auto;
+        flex-grow: 1;
+        justify-content: flex-end;
+      }
+      .nav-item {
+        padding: 0.4rem 0.65rem;
+        font-size: 0.8rem;
+        gap: 0.4rem;
+      }
+      .nav-item svg {
+        width: 16px;
+        height: 16px;
+      }
+      .system-status {
+        display: none;
+      }
+    }
   `;
 
   connectedCallback() {

@@ -203,6 +203,22 @@ export class RunDashboard extends LitElement {
     .log-msg {
       color: #e1e4e8;
     }
+
+    @media (max-width: 768px) {
+      :host {
+        padding: 1rem;
+        height: auto;
+        overflow-y: auto;
+      }
+      .dashboard-container {
+        grid-template-columns: 1fr;
+      }
+      header {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.5rem;
+      }
+    }
   `;
 
   disconnectedCallback() {
