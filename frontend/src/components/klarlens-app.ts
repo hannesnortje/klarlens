@@ -6,10 +6,11 @@ import './email-detail';
 import './rubric-editor';
 import './run-dashboard';
 import './crm-deals';
+import './source-config';
 
 @customElement('klarlens-app')
 export class KlarlensApp extends LitElement {
-  @state() private currentView: 'inbox' | 'crm' | 'rubrics' | 'jobs' = 'inbox';
+  @state() private currentView: 'inbox' | 'crm' | 'rubrics' | 'jobs' | 'sources' = 'inbox';
   @state() private selectedEmailId: string | null = null;
   @state() private notification: { subject: string; sender: string } | null = null;
   @state() private wsConnected = false;
@@ -201,6 +202,14 @@ export class KlarlensApp extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     this.connectInboxWebSocket();
+    
+    // Check if redirecting from Google OAuth
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab');
+    if (tab === 'sources') {
+      this.currentView = 'sources';
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
   }
 
   disconnectedCallback() {
@@ -253,7 +262,7 @@ export class KlarlensApp extends LitElement {
     }, 7000);
   }
 
-  private setView(view: 'inbox' | 'crm' | 'rubrics' | 'jobs') {
+  private setView(view: 'inbox' | 'crm' | 'rubrics' | 'jobs' | 'sources') {
     this.currentView = view;
     this.selectedEmailId = null;
   }
@@ -334,6 +343,18 @@ export class KlarlensApp extends LitElement {
               </svg>
               Backlog Runs
             </div>
+
+            <div 
+              class="nav-item ${this.currentView === 'sources' ? 'active' : ''}" 
+              @click=${() => this.setView('sources')}
+            >
+              <svg viewBox="0 0 24 24">
+                <path d="M12 22c5.523 0 10-2.239 10-5s-4.477-5-10-5S2 14.239 2 17s4.477 5 10 5z"></path>
+                <path d="M22 17V9c0-2.761-4.477-5-10-5S2 6.239 2 9v8"></path>
+                <path d="M2 13c0 2.761 4.477 5 10 5s10-2.239 10-5"></path>
+              </svg>
+              Data Sources
+            </div>
           </nav>
         </div>
 
@@ -369,6 +390,10 @@ export class KlarlensApp extends LitElement {
 
         ${this.currentView === 'jobs' 
           ? html`<run-dashboard></run-dashboard>` 
+          : ''}
+
+        ${this.currentView === 'sources' 
+          ? html`<source-config></source-config>` 
           : ''}
 
         ${this.notification 

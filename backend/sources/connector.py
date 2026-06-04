@@ -2,10 +2,18 @@ import abc
 import imaplib
 import email
 import asyncio
+import os
+import glob
+import base64
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 import mailparser
 from email_reply_parser import EmailReplyParser
+
+# Google OAuth2 & Gmail API imports
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from google.auth.transport.requests import Request
 
 from api.schemas import CleanEmail, EmailRecipient
 
@@ -217,6 +225,190 @@ class IMAPConnector(EmailConnector):
                 except Exception as e:
                     print(f"Failed to fetch or parse message {msg_id}: {e}")
                     
+            return clean_emails
+
+        return await asyncio.to_thread(_fetch)
+
+
+class GmailAPIConnector(EmailConnector):
+    """
+    Ingest emails from Google Gmail API using OAuth2 credentials.
+    """
+    def __init__(self, token_info: Dict[str, Any]):
+        """
+        token_info should contain: access_token, refresh_token, token_uri, client_id, client_secret, scopes, expiry.
+        """
+        self.token_info = token_info
+        self.service = None
+
+    async def connect(self) -> None:
+        def _connect():
+            # Load credentials
+            creds = Credentials.from_authorized_user_info(self.token_info)
+            # Refresh if expired
+            if creds and creds.expired and creds.refresh_token:
+                creds.refresh(Request())
+                # Update self.token_info with refreshed values
+                self.token_info["access_token"] = creds.token
+                if creds.expiry:
+                    self.token_info["expiry"] = creds.expiry.isoformat()
+            self.service = build("gmail", "v1", credentials=creds)
+            print("Gmail API client initialized successfully.")
+            
+        await asyncio.to_thread(_connect)
+
+    async def disconnect(self) -> None:
+        self.service = None
+        print("Gmail API client disconnected.")
+
+    def _parse_message(self, raw_msg_bytes: bytes) -> CleanEmail:
+        dummy = IMAPConnector("", 993, "", "")
+        return dummy._parse_message(raw_msg_bytes)
+
+    async def fetch_recent(self, limit: int = 100) -> List[CleanEmail]:
+        if not self.service:
+            raise RuntimeError("Gmail API connection not established. Call connect() first.")
+
+        def _fetch():
+            results = self.service.users().messages().list(userId="me", maxResults=limit).execute()
+            messages = results.get("messages", [])
+            
+            clean_emails = []
+            for msg_summary in messages:
+                msg_id = msg_summary["id"]
+                try:
+                    msg_detail = self.service.users().messages().get(userId="me", id=msg_id, format="raw").execute()
+                    raw_content = base64.urlsafe_b64decode(msg_detail["raw"].encode("utf-8"))
+                    clean_email = self._parse_message(raw_content)
+                    clean_emails.append(clean_email)
+                except Exception as e:
+                    print(f"Failed to fetch or parse Gmail message {msg_id}: {e}")
+            return clean_emails
+
+        return await asyncio.to_thread(_fetch)
+
+    async def fetch_since(self, since_date: datetime) -> List[CleanEmail]:
+        if not self.service:
+            raise RuntimeError("Gmail API connection not established. Call connect() first.")
+
+        epoch_secs = int(since_date.timestamp())
+        query = f"after:{epoch_secs}"
+
+        def _fetch():
+            clean_emails = []
+            next_page_token = None
+            
+            while True:
+                results = self.service.users().messages().list(
+                    userId="me", q=query, pageToken=next_page_token
+                ).execute()
+                messages = results.get("messages", [])
+                
+                for msg_summary in messages:
+                    msg_id = msg_summary["id"]
+                    try:
+                        msg_detail = self.service.users().messages().get(userId="me", id=msg_id, format="raw").execute()
+                        raw_content = base64.urlsafe_b64decode(msg_detail["raw"].encode("utf-8"))
+                        clean_email = self._parse_message(raw_content)
+                        if clean_email.sent_at.replace(tzinfo=None) >= since_date.replace(tzinfo=None):
+                            clean_emails.append(clean_email)
+                    except Exception as e:
+                        print(f"Failed to fetch/parse Gmail message {msg_id}: {e}")
+                        
+                next_page_token = results.get("nextPageToken")
+                if not next_page_token or len(clean_emails) >= 500:
+                    break
+                    
+            return clean_emails
+
+        return await asyncio.to_thread(_fetch)
+
+
+class AppleMailConnector(EmailConnector):
+    """
+    Ingest local Apple Mail (.emlx) files from a local directory path.
+    """
+    def __init__(self, mail_dir: str):
+        self.mail_dir = mail_dir
+        self.is_connected = False
+
+    async def connect(self) -> None:
+        if not os.path.exists(self.mail_dir):
+            raise FileNotFoundError(f"Apple Mail directory does not exist: {self.mail_dir}")
+        self.is_connected = True
+        print(f"AppleMailConnector: Connected to path '{self.mail_dir}'")
+
+    async def disconnect(self) -> None:
+        self.is_connected = False
+        print("AppleMailConnector: Disconnected.")
+
+    def _parse_message(self, raw_msg_bytes: bytes) -> CleanEmail:
+        dummy = IMAPConnector("", 993, "", "")
+        return dummy._parse_message(raw_msg_bytes)
+
+    def _read_emlx(self, filepath: str) -> Optional[bytes]:
+        try:
+            with open(filepath, "rb") as f:
+                content = f.read()
+            first_newline_idx = content.find(b"\n")
+            if first_newline_idx != -1:
+                first_line = content[:first_newline_idx].strip()
+                try:
+                    length = int(first_line)
+                    return content[first_newline_idx + 1: first_newline_idx + 1 + length]
+                except ValueError:
+                    return content
+            return content
+        except Exception as e:
+            print(f"Failed to read .emlx file {filepath}: {e}")
+            return None
+
+    async def fetch_recent(self, limit: int = 100) -> List[CleanEmail]:
+        if not self.is_connected:
+            raise RuntimeError("AppleMail connection not established. Call connect() first.")
+
+        def _fetch():
+            search_pattern = os.path.join(self.mail_dir, "**", "*.emlx")
+            files = glob.glob(search_pattern, recursive=True)
+            files.sort(key=os.path.getmtime, reverse=True)
+            recent_files = files[:limit]
+            
+            clean_emails = []
+            for filepath in recent_files:
+                raw_bytes = self._read_emlx(filepath)
+                if raw_bytes:
+                    try:
+                        clean_email = self._parse_message(raw_bytes)
+                        clean_emails.append(clean_email)
+                    except Exception as e:
+                        print(f"Failed to parse email from {filepath}: {e}")
+            return clean_emails
+
+        return await asyncio.to_thread(_fetch)
+
+    async def fetch_since(self, since_date: datetime) -> List[CleanEmail]:
+        if not self.is_connected:
+            raise RuntimeError("AppleMail connection not established. Call connect() first.")
+
+        def _fetch():
+            search_pattern = os.path.join(self.mail_dir, "**", "*.emlx")
+            files = glob.glob(search_pattern, recursive=True)
+            
+            clean_emails = []
+            for filepath in files:
+                mtime = datetime.fromtimestamp(os.path.getmtime(filepath))
+                if mtime < since_date:
+                    continue
+                    
+                raw_bytes = self._read_emlx(filepath)
+                if raw_bytes:
+                    try:
+                        clean_email = self._parse_message(raw_bytes)
+                        if clean_email.sent_at.replace(tzinfo=None) >= since_date.replace(tzinfo=None):
+                            clean_emails.append(clean_email)
+                    except Exception as e:
+                        print(f"Failed to parse email from {filepath}: {e}")
+            clean_emails.sort(key=lambda x: x.sent_at, reverse=True)
             return clean_emails
 
         return await asyncio.to_thread(_fetch)

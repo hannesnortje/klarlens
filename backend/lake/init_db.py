@@ -8,7 +8,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lake.database import engine, Base
 # Import models to register them on Base
-from lake.models import RawEmail, Email, PIIMapping, Rubric, RawCRMDeal, CRMDeal, CRMPIIMapping
+from lake.models import RawEmail, Email, PIIMapping, Rubric, RawCRMDeal, CRMDeal, CRMPIIMapping, DataSourceConfig
 
 async def init_db():
     print("Initializing database...")

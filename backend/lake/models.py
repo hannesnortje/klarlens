@@ -183,3 +183,20 @@ class CRMPIIMapping(Base):
     created_at = Column(DateTime, server_default=func.now())
 
     deal = relationship("CRMDeal", back_populates="pii_mappings")
+
+
+class DataSourceConfig(Base):
+    """
+    Pool Layer: Configurations and credentials for active ingestion data sources.
+    """
+    __tablename__ = "data_source_configs"
+    __table_args__ = {"schema": POOL_SCHEMA}
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name = Column(String(200), nullable=False)
+    source_type = Column(String(100), nullable=False)  # "gmail_api", "imap", "apple_mail"
+    config = Column(JSONB, nullable=False, default=dict)  # e.g. folder name, directory target path
+    credentials = Column(JSONB, nullable=True)  # encrypted or raw OAuth credentials/passwords
+    is_active = Column(Boolean, nullable=False, default=True)
+    last_sync_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, server_default=func.now())

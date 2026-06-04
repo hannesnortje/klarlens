@@ -278,3 +278,174 @@ def ingest_emails_task(
     RQ Task: Run email ingestion and classification orchestration.
     """
     asyncio.run(async_ingest_emails(job_id, limit, host, port, username, password))
+
+
+async def async_run_source_sync(job_id: str, source_config_id_str: str):
+    from lake.models import DataSourceConfig, RawEmail
+    from sources.connector import IMAPConnector, GmailAPIConnector, AppleMailConnector
+    import uuid
+
+    source_config_id = uuid.UUID(source_config_id_str)
+    
+    publish_ws_message(f"job_{job_id}", {
+        "status": "started",
+        "progress": 0,
+        "message": "Initializing source connection..."
+    })
+
+    async with AsyncSessionLocal() as session:
+        stmt = select(DataSourceConfig).where(DataSourceConfig.id == source_config_id)
+        res = await session.execute(stmt)
+        source = res.scalar_one_or_none()
+        if not source:
+            publish_ws_message(f"job_{job_id}", {
+                "status": "failed",
+                "progress": 0,
+                "message": "Data source configuration not found."
+            })
+            return
+
+        if not source.is_active:
+            publish_ws_message(f"job_{job_id}", {
+                "status": "failed",
+                "progress": 0,
+                "message": "Data source is inactive."
+            })
+            return
+
+        source_type = source.source_type
+        config = source.config or {}
+        credentials = source.credentials or {}
+        source_name = source.name
+
+    try:
+        # Resolve connector
+        connector = None
+        if source_type == "imap":
+            connector = IMAPConnector(
+                host=config.get("host"),
+                port=config.get("port", 993),
+                username=config.get("username"),
+                password=credentials.get("password") or config.get("password")
+            )
+        elif source_type == "gmail_api":
+            connector = GmailAPIConnector(token_info=credentials)
+        elif source_type == "apple_mail":
+            connector = AppleMailConnector(mail_dir=config.get("mail_dir"))
+        else:
+            raise ValueError(f"Unknown source type: {source_type}")
+
+        # Connect
+        await connector.connect()
+        
+        # If Gmail API, update refreshed credentials in DB
+        if source_type == "gmail_api" and connector.token_info:
+            async with AsyncSessionLocal() as session:
+                update_stmt = select(DataSourceConfig).where(DataSourceConfig.id == source_config_id)
+                res = await session.execute(update_stmt)
+                db_source = res.scalar_one()
+                db_source.credentials = connector.token_info
+                await session.commit()
+
+        publish_ws_message(f"job_{job_id}", {
+            "status": "running",
+            "progress": 20,
+            "message": f"Fetching recent messages from {source_name}..."
+        })
+
+        limit = config.get("limit", 100)
+        last_sync = source.last_sync_at
+        
+        if last_sync:
+            clean_emails = await connector.fetch_since(since_date=last_sync)
+        else:
+            clean_emails = await connector.fetch_recent(limit=limit)
+
+        await connector.disconnect()
+
+        publish_ws_message(f"job_{job_id}", {
+            "status": "running",
+            "progress": 50,
+            "message": f"Saving {len(clean_emails)} messages to Raw Lake..."
+        })
+
+        raw_emails_to_process = []
+        async with AsyncSessionLocal() as session:
+            for ce in clean_emails:
+                dup_stmt = select(RawEmail).where(RawEmail.message_id == ce.message_id)
+                dup_res = await session.execute(dup_stmt)
+                if dup_res.scalars().first():
+                    continue
+
+                raw_id = uuid.uuid4()
+                raw_email = RawEmail(
+                    id=raw_id,
+                    source_id=str(source_config_id),
+                    message_id=ce.message_id,
+                    received_at=ce.sent_at.replace(tzinfo=None) if ce.sent_at else datetime.utcnow(),
+                    payload={
+                        "subject": ce.subject,
+                        "sender": ce.sender,
+                        "recipients": [{"name": r.name, "email": r.email} for r in ce.recipients],
+                        "sent_at": ce.sent_at.isoformat() if ce.sent_at else datetime.utcnow().isoformat(),
+                        "body": ce.body,
+                        "thread_id": ce.thread_id,
+                        "message_id": ce.message_id
+                    },
+                    status="unprocessed"
+                )
+                session.add(raw_email)
+                raw_emails_to_process.append(raw_email)
+            
+            update_sync_stmt = select(DataSourceConfig).where(DataSourceConfig.id == source_config_id)
+            res = await session.execute(update_sync_stmt)
+            db_source = res.scalar_one()
+            db_source.last_sync_at = datetime.utcnow()
+            
+            await session.commit()
+
+        total_emails = len(raw_emails_to_process)
+        if total_emails == 0:
+            publish_ws_message(f"job_{job_id}", {
+                "status": "completed",
+                "progress": 100,
+                "message": f"Ingestion completed. No new messages found for {source_name}."
+            })
+            return
+
+        publish_ws_message(f"job_{job_id}", {
+            "status": "running",
+            "progress": 60,
+            "message": f"Enqueuing {total_emails} messages for classification..."
+        })
+
+        for idx, re_email in enumerate(raw_emails_to_process):
+            task_queue.enqueue(process_email_task, str(re_email.id))
+            progress_percentage = 60 + int((idx + 1) / total_emails * 40)
+            publish_ws_message(f"job_{job_id}", {
+                "status": "running",
+                "progress": progress_percentage,
+                "message": f"Processing message {idx + 1} of {total_emails}..."
+            })
+
+        publish_ws_message(f"job_{job_id}", {
+            "status": "completed",
+            "progress": 100,
+            "message": f"Sync complete for {source_name}. Enqueued {total_emails} classification tasks."
+        })
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        publish_ws_message(f"job_{job_id}", {
+            "status": "failed",
+            "progress": 0,
+            "message": f"Sync failed: {str(e)}"
+        })
+
+
+def run_source_sync_task(job_id: str, source_config_id_str: str):
+    """
+    RQ Task: Ingest and process messages from a specified DataSourceConfig.
+    """
+    asyncio.run(async_run_source_sync(job_id, source_config_id_str))

@@ -116,3 +116,24 @@ class EmailUpdate(BaseModel):
     category: Optional[str] = None
     is_business_opportunity: Optional[bool] = None
     urgency: Optional[int] = None
+
+
+# --- DataSourceConfig Schemas ---
+
+class DataSourceConfigCreate(BaseModel):
+    name: str
+    source_type: str  # "gmail_api", "imap", "apple_mail"
+    config: Dict[str, Any] = Field(default_factory=dict)
+    credentials: Optional[Dict[str, Any]] = None
+
+class DataSourceConfigResponse(BaseModel):
+    id: UUID
+    name: str
+    source_type: str
+    config: Dict[str, Any]
+    is_active: bool
+    last_sync_at: Optional[datetime]
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
