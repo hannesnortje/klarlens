@@ -25,6 +25,7 @@ Thumbs.db
 # Project-specific CLI workspace/artifacts
 .antigravitycli/
 initial_dashboard.png
+chat_history.md
 
 # Coverage
 .coverage

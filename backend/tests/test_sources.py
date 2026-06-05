@@ -88,7 +88,10 @@ async def test_google_oauth_callback_mock(async_client, db_session):
     gmail_source = res.scalars().first()
     assert gmail_source is not None
     assert gmail_source.name == "Gmail Demo Sync"
-    assert gmail_source.credentials["access_token"] == "mock_access_token_123"
+    # Credentials are encrypted at rest; the raw column must not contain plaintext.
+    assert "access_token" not in gmail_source.credentials
+    from gateway.crypto import decrypt_json
+    assert decrypt_json(gmail_source.credentials)["access_token"] == "mock_access_token_123"
 
 @pytest.mark.asyncio
 async def test_trigger_sync_endpoint(async_client, db_session):

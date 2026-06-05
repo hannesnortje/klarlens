@@ -1,6 +1,10 @@
-import { LitElement, html, css } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { LitElement, html, css, type TemplateResult } from 'lit';
+import { customElement, state, property } from 'lit/decorators.js';
 
+type ViewName = 'inbox' | 'crm' | 'rubrics' | 'jobs' | 'sources';
+
+import { installAuthFetch, isAuthenticated, logout, authorizeWsUrl } from '../auth';
+import './login-screen';
 import './email-list';
 import './email-detail';
 import './rubric-editor';
@@ -8,14 +12,28 @@ import './run-dashboard';
 import './crm-deals';
 import './source-config';
 
+// Wrap window.fetch once so every component's API call carries the Bearer token.
+installAuthFetch();
+
 @customElement('klarlens-app')
 export class KlarlensApp extends LitElement {
   @state() private currentView: 'inbox' | 'crm' | 'rubrics' | 'jobs' | 'sources' = 'inbox';
   @state() private selectedEmailId: string | null = null;
   @state() private notification: { subject: string; sender: string } | null = null;
   @state() private wsConnected = false;
+  // Reflected so CSS can drop the dashboard grid on the login screen.
+  @property({ type: Boolean, reflect: true }) authed = isAuthenticated();
 
   private ws: WebSocket | null = null;
+  private onAuthChanged = () => {
+    this.authed = isAuthenticated();
+    if (this.authed) {
+      this.connectInboxWebSocket();
+    } else if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+  };
 
   static styles = css`
     * {
@@ -31,6 +49,12 @@ export class KlarlensApp extends LitElement {
       color: var(--color-text);
       overflow: hidden;
       box-sizing: border-box;
+    }
+
+    /* When logged out, drop the dashboard grid so the login screen can center full-width */
+    :host(:not([authed])) {
+      display: block;
+      height: 100vh;
     }
 
     /* Sidebar Styles */
@@ -96,6 +120,19 @@ export class KlarlensApp extends LitElement {
       font-weight: 500;
       transition: var(--transition-fast);
       border: 1px solid transparent;
+      /* button reset */
+      width: 100%;
+      background: none;
+      font-family: inherit;
+      font-size: inherit;
+      text-align: left;
+    }
+
+    .nav-item:focus-visible,
+    .logout-btn:focus-visible,
+    .toast-close:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: 2px;
     }
 
     .nav-item:hover {
@@ -148,6 +185,28 @@ export class KlarlensApp extends LitElement {
       background-color: var(--color-success);
       box-shadow: 0 0 8px var(--color-success);
     }
+
+    .logout-btn {
+      margin-top: 0.5rem;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      width: 100%;
+      padding: 0.6rem 0.75rem;
+      background: transparent;
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      color: var(--color-text-muted);
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: var(--transition-fast);
+    }
+    .logout-btn:hover {
+      color: var(--color-danger);
+      border-color: var(--color-danger);
+    }
+    .logout-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; }
 
     /* Main Container */
     main {
@@ -254,8 +313,11 @@ export class KlarlensApp extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
-    this.connectInboxWebSocket();
-    
+    window.addEventListener('auth-changed', this.onAuthChanged);
+    if (this.authed) {
+      this.connectInboxWebSocket();
+    }
+
     // Check if redirecting from Google OAuth
     const params = new URLSearchParams(window.location.search);
     const tab = params.get('tab');
@@ -267,15 +329,20 @@ export class KlarlensApp extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    window.removeEventListener('auth-changed', this.onAuthChanged);
     if (this.ws) this.ws.close();
   }
 
+  private handleLogout() {
+    logout();
+  }
+
   private connectInboxWebSocket() {
+    if (!this.authed) return;
     const loc = window.location;
     const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${loc.host}/ws/inbox`;
-    
-    console.log(`Connecting WebSocket to: ${wsUrl}`);
+    const wsUrl = authorizeWsUrl(`${proto}//${loc.host}/ws/inbox`);
+
     this.ws = new WebSocket(wsUrl);
 
     this.ws.onopen = () => {
@@ -300,8 +367,10 @@ export class KlarlensApp extends LitElement {
 
     this.ws.onclose = () => {
       this.wsConnected = false;
-      // Retry connection after 5 seconds
-      setTimeout(() => this.connectInboxWebSocket(), 5000);
+      // Retry connection after 5 seconds, only while still authenticated
+      if (this.authed) {
+        setTimeout(() => this.connectInboxWebSocket(), 5000);
+      }
     };
   }
 
@@ -315,9 +384,61 @@ export class KlarlensApp extends LitElement {
     }, 7000);
   }
 
-  private setView(view: 'inbox' | 'crm' | 'rubrics' | 'jobs' | 'sources') {
+  private setView(view: ViewName) {
     this.currentView = view;
     this.selectedEmailId = null;
+  }
+
+  private get navItems(): { view: ViewName; label: string; icon: TemplateResult }[] {
+    return [
+      {
+        view: 'inbox',
+        label: 'Inbox Triage',
+        icon: html`<svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2" ry="2"></rect>
+          <polyline points="3,6 12,13 21,6"></polyline>
+        </svg>`,
+      },
+      {
+        view: 'crm',
+        label: 'CRM Leads',
+        icon: html`<svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v-2"></path>
+          <circle cx="9" cy="7" r="4"></circle>
+          <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+          <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+        </svg>`,
+      },
+      {
+        view: 'rubrics',
+        label: 'Rubrics Config',
+        icon: html`<svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+          <polyline points="14,2 14,8 20,8"></polyline>
+          <line x1="16" y1="13" x2="8" y2="13"></line>
+          <line x1="16" y1="17" x2="8" y2="17"></line>
+          <polyline points="10,9 9,9 8,9"></polyline>
+        </svg>`,
+      },
+      {
+        view: 'jobs',
+        label: 'Backlog Runs',
+        icon: html`<svg viewBox="0 0 24 24" aria-hidden="true">
+          <line x1="18" y1="20" x2="18" y2="10"></line>
+          <line x1="12" y1="20" x2="12" y2="4"></line>
+          <line x1="6" y1="20" x2="6" y2="14"></line>
+        </svg>`,
+      },
+      {
+        view: 'sources',
+        label: 'Data Sources',
+        icon: html`<svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 22c5.523 0 10-2.239 10-5s-4.477-5-10-5S2 14.239 2 17s4.477 5 10 5z"></path>
+          <path d="M22 17V9c0-2.761-4.477-5-10-5S2 6.239 2 9v8"></path>
+          <path d="M2 13c0 2.761 4.477 5 10 5s10-2.239 10-5"></path>
+        </svg>`,
+      },
+    ];
   }
 
   private handleEmailSelect(e: CustomEvent) {
@@ -333,6 +454,9 @@ export class KlarlensApp extends LitElement {
   }
 
   render() {
+    if (!this.authed) {
+      return html`<login-screen></login-screen>`;
+    }
     return html`
       <aside>
         <div>
@@ -346,68 +470,18 @@ export class KlarlensApp extends LitElement {
             <span class="logo-badge">BI</span>
           </div>
 
-          <nav>
-            <div 
-              class="nav-item ${this.currentView === 'inbox' ? 'active' : ''}" 
-              @click=${() => this.setView('inbox')}
-            >
-              <svg viewBox="0 0 24 24">
-                <rect x="3" y="4" width="18" height="16" rx="2" ry="2"></rect>
-                <polyline points="3,6 12,13 21,6"></polyline>
-              </svg>
-              Inbox Triage
-            </div>
-
-            <div 
-              class="nav-item ${this.currentView === 'crm' ? 'active' : ''}" 
-              @click=${() => this.setView('crm')}
-            >
-              <svg viewBox="0 0 24 24">
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v-2"></path>
-                <circle cx="9" cy="7" r="4"></circle>
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
-                <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-              </svg>
-              CRM Leads
-            </div>
-            
-            <div 
-              class="nav-item ${this.currentView === 'rubrics' ? 'active' : ''}" 
-              @click=${() => this.setView('rubrics')}
-            >
-              <svg viewBox="0 0 24 24">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14,2 14,8 20,8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10,9 9,9 8,9"></polyline>
-              </svg>
-              Rubrics Config
-            </div>
-
-            <div 
-              class="nav-item ${this.currentView === 'jobs' ? 'active' : ''}" 
-              @click=${() => this.setView('jobs')}
-            >
-              <svg viewBox="0 0 24 24">
-                <line x1="18" y1="20" x2="18" y2="10"></line>
-                <line x1="12" y1="20" x2="12" y2="4"></line>
-                <line x1="6" y1="20" x2="6" y2="14"></line>
-              </svg>
-              Backlog Runs
-            </div>
-
-            <div 
-              class="nav-item ${this.currentView === 'sources' ? 'active' : ''}" 
-              @click=${() => this.setView('sources')}
-            >
-              <svg viewBox="0 0 24 24">
-                <path d="M12 22c5.523 0 10-2.239 10-5s-4.477-5-10-5S2 14.239 2 17s4.477 5 10 5z"></path>
-                <path d="M22 17V9c0-2.761-4.477-5-10-5S2 6.239 2 9v8"></path>
-                <path d="M2 13c0 2.761 4.477 5 10 5s10-2.239 10-5"></path>
-              </svg>
-              Data Sources
-            </div>
+          <nav aria-label="Primary">
+            ${this.navItems.map(
+              (item) => html`
+                <button
+                  class="nav-item ${this.currentView === item.view ? 'active' : ''}"
+                  aria-current=${this.currentView === item.view ? 'page' : 'false'}
+                  @click=${() => this.setView(item.view)}
+                >
+                  ${item.icon} ${item.label}
+                </button>
+              `,
+            )}
           </nav>
         </div>
 
@@ -420,6 +494,14 @@ export class KlarlensApp extends LitElement {
             <span class="status-indicator online"></span>
             <span>PII Scrubbing: Active</span>
           </div>
+          <button class="logout-btn" @click=${this.handleLogout} aria-label="Sign out">
+            <svg viewBox="0 0 24 24">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+              <polyline points="16 17 21 12 16 7"></polyline>
+              <line x1="21" y1="12" x2="9" y2="12"></line>
+            </svg>
+            Sign out
+          </button>
         </div>
       </aside>
 
@@ -449,12 +531,16 @@ export class KlarlensApp extends LitElement {
           ? html`<source-config></source-config>` 
           : ''}
 
-        ${this.notification 
+        ${this.notification
           ? html`
-              <div class="toast">
+              <div class="toast" role="status" aria-live="polite">
                 <div class="toast-header">
                   <span>✨ New Opportunity Detected</span>
-                  <button class="toast-close" @click=${() => this.notification = null}>&times;</button>
+                  <button
+                    class="toast-close"
+                    aria-label="Dismiss notification"
+                    @click=${() => (this.notification = null)}
+                  >&times;</button>
                 </div>
                 <div class="toast-body">
                   <strong>${this.notification.sender}</strong><br/>

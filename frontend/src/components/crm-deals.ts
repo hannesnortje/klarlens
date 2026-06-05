@@ -39,6 +39,7 @@ export class CRMDeals extends LitElement {
   @state() private metrics: CRMMetrics | null = null;
   @state() private loading = false;
   @state() private detailLoading = false;
+  @state() private error: string | null = null;
   @state() private filterOpportunity: boolean | null = null; // Default to all CRM deals
 
   static styles = css`
@@ -208,12 +209,51 @@ export class CRMDeals extends LitElement {
       justify-content: space-between;
       align-items: center;
       position: relative;
+      /* button reset */
+      width: 100%;
+      font-family: inherit;
+      color: inherit;
+      text-align: left;
     }
 
     .deal-card:hover {
       border-color: var(--border-color-hover);
       background-color: var(--bg-surface-hover);
       transform: translateY(-1px);
+    }
+
+    .deal-card:focus-visible,
+    .filter-btn:focus-visible,
+    .btn-sync:focus-visible,
+    .btn-retry:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: 2px;
+    }
+
+    .error-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      background-color: var(--color-danger-glow, rgba(239, 68, 68, 0.1));
+      color: var(--color-danger);
+      border: 1px solid var(--color-danger);
+      border-radius: var(--radius-md);
+      padding: 0.75rem 1rem;
+      font-size: 0.85rem;
+      margin-bottom: 1rem;
+    }
+
+    .btn-retry {
+      background: var(--color-danger);
+      color: #fff;
+      border: none;
+      border-radius: var(--radius-sm);
+      padding: 0.4rem 0.85rem;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
     }
 
     .deal-card.selected {
@@ -465,10 +505,12 @@ export class CRMDeals extends LitElement {
 
   async fetchData() {
     this.loading = true;
+    this.error = null;
     try {
       await Promise.all([this.fetchDeals(), this.fetchMetrics()]);
     } catch (e) {
       console.error("Failed to load CRM data:", e);
+      this.error = 'Could not load CRM deals. Check your connection and try again.';
     } finally {
       this.loading = false;
     }
@@ -480,9 +522,8 @@ export class CRMDeals extends LitElement {
       url += `&is_opportunity=${this.filterOpportunity}`;
     }
     const response = await fetch(url);
-    if (response.ok) {
-      this.deals = await response.ok ? await response.json() : [];
-    }
+    if (!response.ok) throw new Error(`Deals request failed (${response.status})`);
+    this.deals = await response.json();
   }
 
   async fetchMetrics() {
@@ -587,9 +628,18 @@ export class CRMDeals extends LitElement {
             <button class="filter-btn ${this.filterOpportunity === true ? 'active' : ''}" @click=${() => this.setFilter(true)}>Opportunities Only</button>
           </div>
 
-          ${this.loading 
-            ? html`<div class="loader"><div class="spinner"></div>Loading CRM data...</div>`
-            : this.deals.length === 0
+          ${this.error
+            ? html`<div class="error-banner" role="alert">
+                <span>${this.error}</span>
+                <button class="btn-retry" @click=${() => this.fetchData()}>Retry</button>
+              </div>`
+            : ''}
+
+          ${this.loading
+            ? html`<div class="loader" role="status" aria-live="polite"><div class="spinner"></div>Loading CRM data…</div>`
+            : this.error
+              ? ''
+              : this.deals.length === 0
               ? html`
                   <div class="empty-state">
                     <svg viewBox="0 0 24 24">
@@ -602,7 +652,13 @@ export class CRMDeals extends LitElement {
               : html`
                   <div class="list-container">
                     ${this.deals.map(deal => html`
-                      <div class="deal-card ${this.selectedId === deal.id ? 'selected' : ''}" @click=${() => this.selectDeal(deal.id)}>
+                      <button
+                        type="button"
+                        class="deal-card ${this.selectedId === deal.id ? 'selected' : ''}"
+                        aria-pressed=${this.selectedId === deal.id ? 'true' : 'false'}
+                        aria-label=${`Deal: ${deal.title} at ${deal.company}. Urgency ${deal.urgency || 1} of 5.`}
+                        @click=${() => this.selectDeal(deal.id)}
+                      >
                         <div class="deal-info">
                           <div class="deal-company">${deal.company} • ${deal.contact_name || 'No Contact'}</div>
                           <div class="deal-title">${deal.title}</div>
@@ -618,7 +674,7 @@ export class CRMDeals extends LitElement {
                           <div class="deal-value">${this.formatCurrency(deal.deal_value || 0)}</div>
                           <div style="font-size: 0.7rem; color: var(--color-text-muted)">Urgency: ${deal.urgency || 1}/5</div>
                         </div>
-                      </div>
+                      </button>
                     `)}
                   </div>
                 `}

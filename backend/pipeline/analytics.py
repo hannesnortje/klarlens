@@ -1,5 +1,4 @@
 import os
-import re
 import sqlparse
 from sqlparse.sql import Identifier, IdentifierList, Parenthesis
 from typing import List, Dict, Any, Optional
@@ -248,33 +247,10 @@ async def execute_readonly_query(sql: str, db_session: AsyncSession) -> List[Dic
     if not is_sql_safe(sql):
         raise ValueError("Security violation: SQL query is unsafe or references restricted tables.")
 
-    # SQLite conversion check: if testing with SQLite, strip schema prefixes
-    dialect_name = db_session.bind.dialect.name
-    final_sql = sql
-    if dialect_name != "postgresql":
-        # Strip schema prefixes pool. and raw. for sqlite compatibility in tests
-        final_sql = re.sub(r'\bpool\.', '', final_sql, flags=re.IGNORECASE)
-        final_sql = re.sub(r'\braw\.', '', final_sql, flags=re.IGNORECASE)
-        
-        # DATE_TRUNC doesn't exist in sqlite, map it to strftime or format in sqlite
-        # For simplicity, we can do a basic regex replace for DATE_TRUNC('day', sent_at) -> strftime('%Y-%m-%d', sent_at)
-        final_sql = re.sub(
-            r"date_trunc\('day',\s*sent_at\)", 
-            "strftime('%Y-%m-%d', sent_at)", 
-            final_sql, 
-            flags=re.IGNORECASE
-        )
-        final_sql = re.sub(
-            r"date_trunc\('day',\s*created_at\)", 
-            "strftime('%Y-%m-%d', created_at)", 
-            final_sql, 
-            flags=re.IGNORECASE
-        )
-
     try:
-        res = await db_session.execute(text(final_sql))
+        res = await db_session.execute(text(sql))
         rows = [dict(row) for row in res.mappings().all()]
-        await db_session.rollback() # Ensure transaction is clean and no changes remain
+        await db_session.rollback()  # Ensure transaction is clean and no changes remain
         return rows
     except Exception as e:
         await db_session.rollback()

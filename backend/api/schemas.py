@@ -118,6 +118,28 @@ class EmailUpdate(BaseModel):
     urgency: Optional[int] = None
 
 
+# --- Auth Schemas ---
+
+class LoginRequest(BaseModel):
+    # Plain str (not EmailStr) so reserved/internal domains like *.local remain valid
+    # login identifiers; the credential check is the real gate.
+    email: str
+    password: str
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+class UserResponse(BaseModel):
+    id: UUID
+    email: str
+    full_name: Optional[str] = None
+    is_admin: bool
+
+    class Config:
+        from_attributes = True
+
+
 # --- DataSourceConfig Schemas ---
 
 class DataSourceConfigCreate(BaseModel):

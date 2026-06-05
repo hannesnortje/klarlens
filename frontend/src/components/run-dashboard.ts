@@ -1,5 +1,6 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { authorizeWsUrl } from '../auth';
 
 interface LogMessage {
   timestamp: string;
@@ -273,7 +274,7 @@ export class RunDashboard extends LitElement {
 
     const loc = window.location;
     const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${loc.host}/ws/jobs/${jobId}`;
+    const wsUrl = authorizeWsUrl(`${proto}//${loc.host}/ws/jobs/${jobId}`);
 
     this.ws = new WebSocket(wsUrl);
 

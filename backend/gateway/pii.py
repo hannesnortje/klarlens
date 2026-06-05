@@ -1,14 +1,15 @@
-import os
 import uuid
-import base64
+import logging
 from typing import List, Dict, Tuple
-from cryptography.fernet import Fernet
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from presidio_analyzer import AnalyzerEngine, RecognizerResult
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 
 from lake.models import PIIMapping, CRMPIIMapping
+from gateway.crypto import encrypt_str, decrypt_str
+
+logger = logging.getLogger(__name__)
 
 # Configure Presidio to use downloaded small models
 PRESIDIO_CONFIG = {
@@ -25,42 +26,26 @@ class PIIGateway:
     and Symmetric Encryption (Fernet AES-256) for token mapping storage.
     """
     def __init__(self):
-        # 1. Initialize Encryption
-        enc_key = os.getenv("AES_ENCRYPTION_KEY")
-        if not enc_key:
-            # Fallback for testing, but warn in production
-            print("WARNING: AES_ENCRYPTION_KEY not set. Generating temporary key.")
-            enc_key = Fernet.generate_key().decode()
-        
-        try:
-            # Ensure key is correctly padded base64 if user supplied custom text
-            key_bytes = enc_key.encode()
-            # Fernet keys must be 32 url-safe base64-encoded bytes
-            # If the user-supplied key fails, we pad or derive it.
-            self.fernet = Fernet(key_bytes)
-        except Exception as e:
-            # Fallback: Hash key to generate a valid 32-byte key for Fernet
-            import hashlib
-            hashed_key = base64.urlsafe_b64encode(hashlib.sha256(enc_key.encode()).digest())
-            self.fernet = Fernet(hashed_key)
+        # 1. Encryption is provided by the shared crypto helper (gateway.crypto),
+        #    keyed from settings.aes_encryption_key.
 
         # 2. Initialize Presidio NLP Engine
         try:
             provider = NlpEngineProvider(nlp_configuration=PRESIDIO_CONFIG)
             nlp_engine = provider.create_engine()
             self.analyzer = AnalyzerEngine(nlp_engine=nlp_engine, supported_languages=["en", "de"])
-            print("Presidio Analyzer successfully loaded with English and German models.")
+            logger.info("Presidio Analyzer loaded with English and German models.")
         except Exception as e:
-            print(f"Failed to load Presidio NLP Engine: {e}. Falling back to default English Analyzer.")
+            logger.warning("Failed to load Presidio NLP Engine: %s. Falling back to default English Analyzer.", e)
             self.analyzer = AnalyzerEngine()
 
     def encrypt(self, value: str) -> str:
         """Encrypt plain text value using Fernet AES-256."""
-        return self.fernet.encrypt(value.encode()).decode()
+        return encrypt_str(value)
 
     def decrypt(self, token_value: str) -> str:
         """Decrypt token value back to plain text."""
-        return self.fernet.decrypt(token_value.encode()).decode()
+        return decrypt_str(token_value)
 
     def _merge_results(self, results_de: List[RecognizerResult], results_en: List[RecognizerResult]) -> List[RecognizerResult]:
         """

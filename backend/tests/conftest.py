@@ -27,9 +27,10 @@ test_engine_instance = create_async_engine(
     echo=False,
     pool_pre_ping=True
 )
-from lake.models import Rubric
+from lake.models import Rubric, User
 from pipeline.triage import llm_provider
 from api.schemas import StageBEvaluation
+from api.auth import get_current_user
 from main import app
 
 # Session-scoped event loop to prevent asyncpg "different loop" errors
@@ -133,6 +134,24 @@ def mock_llm_provider(monkeypatch):
     monkeypatch.setattr(llm_provider, "generate_text", mock_generate_text)
 
 
+# Bypass WebSocket handshake auth (which reads from a separate DB session) so WS
+# tests connect without a real token, mirroring the REST get_current_user override.
+@pytest.fixture(autouse=True)
+def bypass_ws_auth(monkeypatch):
+    async def _allow(token, db):
+        return User(email="ws-test@klarlens.local", hashed_password="x", is_active=True, is_admin=True)
+    monkeypatch.setattr("api.websocket.authenticate_ws_token", _allow)
+
+
+# Keep OAuth tests hermetic: ignore any real Google credentials present in the
+# developer's local .env so the Google flow exercises its deterministic mock path.
+@pytest.fixture(autouse=True)
+def hermetic_google_oauth(monkeypatch):
+    from config import settings
+    monkeypatch.setattr(settings, "google_client_id", "")
+    monkeypatch.setattr(settings, "google_client_secret", "")
+
+
 # Async database setup fixture
 @pytest_asyncio.fixture(scope="session")
 async def test_engine():
@@ -186,10 +205,15 @@ async def db_session(test_engine):
 async def async_client(db_session):
     async def _get_db_override():
         yield db_session
-        
+
+    # Bypass JWT auth for endpoint tests by injecting a stub authenticated user.
+    def _current_user_override():
+        return User(email="test@klarlens.local", hashed_password="x", is_active=True, is_admin=True)
+
     app.dependency_overrides[get_db] = _get_db_override
-    
+    app.dependency_overrides[get_current_user] = _current_user_override
+
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
-        
+
     app.dependency_overrides.clear()

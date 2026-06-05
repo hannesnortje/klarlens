@@ -185,6 +185,22 @@ class CRMPIIMapping(Base):
     deal = relationship("CRMDeal", back_populates="pii_mappings")
 
 
+class User(Base):
+    """
+    Application user account for JWT authentication.
+    """
+    __tablename__ = "users"
+    __table_args__ = {"schema": POOL_SCHEMA}
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email = Column(String(320), nullable=False, unique=True, index=True)
+    hashed_password = Column(String(255), nullable=False)
+    full_name = Column(String(200), nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    is_admin = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, server_default=func.now())
+
+
 class DataSourceConfig(Base):
     """
     Pool Layer: Configurations and credentials for active ingestion data sources.

@@ -1,4 +1,4 @@
-import os
+import logging
 import uuid
 import asyncio
 from datetime import datetime
@@ -7,15 +7,18 @@ from sqlalchemy import select
 from rq import Queue
 from redis import Redis
 
+from config import settings
 from lake.database import AsyncSessionLocal
 from lake.models import RawEmail
 from sources.connector import IMAPConnector
 from pipeline.triage import run_triage_pipeline
 from api.websocket import publish_ws_message
+from gateway.crypto import encrypt_json, decrypt_json
+
+logger = logging.getLogger(__name__)
 
 # Redis Connection for task enqueuing
-redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-redis_conn = Redis.from_url(redis_url)
+redis_conn = Redis.from_url(settings.redis_url)
 task_queue = Queue("backlog", connection=redis_conn)
 
 
@@ -45,7 +48,11 @@ def process_email_task(raw_email_id_str: str):
     RQ Task: Run the triage pipeline on a raw email.
     """
     raw_email_id = uuid.UUID(raw_email_id_str)
-    asyncio.run(async_process_email(raw_email_id))
+    try:
+        asyncio.run(async_process_email(raw_email_id))
+    except Exception:
+        logger.exception("process_email_task failed for raw_email_id=%s", raw_email_id_str)
+        raise
 
 
 async def async_ingest_emails(
@@ -69,7 +76,7 @@ async def async_ingest_emails(
     })
 
     if is_simulation:
-        print("[Simulated Ingestion] Generating mock emails for backlog triage...")
+        logger.info("[Simulated Ingestion] Generating mock emails for backlog triage...")
         await asyncio.sleep(1.0)
         
         # 10 mock emails with varying PII and categories
@@ -172,7 +179,7 @@ async def async_ingest_emails(
                 raw_emails_to_process.append(raw_email)
                 
             await session.commit()
-            print(f"[Simulated Ingestion] Wrote {len(raw_emails_to_process)} mock emails to lake.")
+            logger.info("[Simulated Ingestion] Wrote %d mock emails to lake.", len(raw_emails_to_process))
             
     else:
         # Live IMAP connector path
@@ -217,15 +224,17 @@ async def async_ingest_emails(
                     session.add(raw_email)
                     raw_emails_to_process.append(raw_email)
                 await session.commit()
-                print(f"[IMAP Ingestion] Loaded {len(raw_emails_to_process)} new emails into lake.")
+                logger.info("[IMAP Ingestion] Loaded %d new emails into lake.", len(raw_emails_to_process))
                 
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             publish_ws_message(f"job_{job_id}", {
                 "status": "failed",
                 "progress": 0,
                 "message": f"IMAP Ingestion failed: {str(e)}"
             })
-            return
+            raise e
 
     # Enqueue pipeline tasks
     total_emails = len(raw_emails_to_process)
@@ -277,7 +286,16 @@ def ingest_emails_task(
     """
     RQ Task: Run email ingestion and classification orchestration.
     """
-    asyncio.run(async_ingest_emails(job_id, limit, host, port, username, password))
+    try:
+        asyncio.run(async_ingest_emails(job_id, limit, host, port, username, password))
+    except Exception as e:
+        logger.exception("ingest_emails_task failed for job_id=%s", job_id)
+        publish_ws_message(f"job_{job_id}", {
+            "status": "failed",
+            "progress": 0,
+            "message": f"Ingestion job failed: {e}",
+        })
+        raise
 
 
 async def async_run_source_sync(job_id: str, source_config_id_str: str):
@@ -315,7 +333,8 @@ async def async_run_source_sync(job_id: str, source_config_id_str: str):
 
         source_type = source.source_type
         config = source.config or {}
-        credentials = source.credentials or {}
+        # Credentials are stored encrypted at rest; decrypt for use.
+        credentials = decrypt_json(source.credentials)
         source_name = source.name
 
     try:
@@ -326,7 +345,8 @@ async def async_run_source_sync(job_id: str, source_config_id_str: str):
                 host=config.get("host"),
                 port=config.get("port", 993),
                 username=config.get("username"),
-                password=credentials.get("password") or config.get("password")
+                password=credentials.get("password") or config.get("password"),
+                folder=config.get("folder", "INBOX")
             )
         elif source_type == "gmail_api":
             connector = GmailAPIConnector(token_info=credentials)
@@ -344,7 +364,8 @@ async def async_run_source_sync(job_id: str, source_config_id_str: str):
                 update_stmt = select(DataSourceConfig).where(DataSourceConfig.id == source_config_id)
                 res = await session.execute(update_stmt)
                 db_source = res.scalar_one()
-                db_source.credentials = connector.token_info
+                # Re-encrypt refreshed OAuth tokens before persisting.
+                db_source.credentials = encrypt_json(connector.token_info)
                 await session.commit()
 
         publish_ws_message(f"job_{job_id}", {
@@ -448,4 +469,13 @@ def run_source_sync_task(job_id: str, source_config_id_str: str):
     """
     RQ Task: Ingest and process messages from a specified DataSourceConfig.
     """
-    asyncio.run(async_run_source_sync(job_id, source_config_id_str))
+    try:
+        asyncio.run(async_run_source_sync(job_id, source_config_id_str))
+    except Exception as e:
+        logger.exception("run_source_sync_task failed for job_id=%s", job_id)
+        publish_ws_message(f"job_{job_id}", {
+            "status": "failed",
+            "progress": 0,
+            "message": f"Sync job failed: {e}",
+        })
+        raise

@@ -57,31 +57,13 @@ async def get_email_detail(email_id: UUID, db: AsyncSession = Depends(get_db)):
             detail=f"Email with ID {email_id} not found"
         )
         
-    # Re-hydrate/deanonymize LLM fields on-the-fly for presentation in the UI
-    de_sender_intent = await pii_gateway.deanonymize(email_rec.sender_intent, email_rec.id, db)
-    de_summary = await pii_gateway.deanonymize(email_rec.summary, email_rec.id, db)
-    de_suggested_action = await pii_gateway.deanonymize(email_rec.suggested_action, email_rec.id, db)
-    
-    # Return detail response schema
-    return EmailDetailResponse(
-        id=email_rec.id,
-        raw_email_id=email_rec.raw_email_id,
-        thread_id=email_rec.thread_id,
-        subject=email_rec.subject,
-        sender=email_rec.sender,
-        recipients=email_rec.recipients,
-        sent_at=email_rec.sent_at,
-        cleaned_body=email_rec.cleaned_body,
-        category=email_rec.category,
-        sender_intent=de_sender_intent,
-        is_business_opportunity=email_rec.is_business_opportunity,
-        urgency=email_rec.urgency,
-        summary=de_summary,
-        suggested_action=de_suggested_action,
-        confidence=email_rec.confidence,
-        reviewed=email_rec.reviewed,
-        created_at=email_rec.created_at
-    )
+    # Build from the ORM row (from_attributes), then re-hydrate/deanonymize the
+    # LLM fields on-the-fly for presentation in the UI.
+    detail = EmailDetailResponse.model_validate(email_rec)
+    detail.sender_intent = await pii_gateway.deanonymize(email_rec.sender_intent, email_rec.id, db)
+    detail.summary = await pii_gateway.deanonymize(email_rec.summary, email_rec.id, db)
+    detail.suggested_action = await pii_gateway.deanonymize(email_rec.suggested_action, email_rec.id, db)
+    return detail
 
 
 @router.patch("/{email_id}", response_model=EmailSummaryResponse)

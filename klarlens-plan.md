@@ -264,7 +264,7 @@ klarlens/                   # github.com/klarlens
 │   ├── sources/            # DataSource contract; email connectors (imap, gmail, applemail)
 │   ├── lake/               # IngestionStore interface; postgres-jsonb impl (+ object store for blobs)
 │   ├── pipeline/           # stage_a (embeddings), stage_b (LLM) — lake -> pool
-│   ├── pool/               # structured + pgvector models (sqlalchemy), partitioned by source (pool.email.*)
+│   ├── pool/               # (implemented inside lake/models.py — see note below) structured + pgvector models (sqlalchemy), partitioned by source (pool.email.*)
 │   ├── metrics/            # metrics/semantic layer, defined per source partition
 │   ├── providers/          # LLMProvider: gemini (online default), claude, local (config-selected)
 │   ├── gateway/            # PII scrubbing (Presidio) & encrypted token mapping (pii_mappings)
@@ -278,6 +278,12 @@ klarlens/                   # github.com/klarlens
 │   └── src/store/
 └── docker-compose.yml      # postgres+pgvector, minio, redis, backend, worker, frontend
 ```
+
+> **Implementation note:** the pool's typed/pgvector models are defined in `backend/lake/models.py`
+> alongside the raw-lake models rather than in a separate `backend/pool/` package. The lake↔pool
+> separation is enforced at the database-schema level (`raw.*` vs `pool.*`), not by directory. The
+> backend also adds `config.py` (centralized settings) and `alembic/` (migrations), which post-date
+> this diagram.
 
 ---
 

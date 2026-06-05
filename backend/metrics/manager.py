@@ -77,23 +77,8 @@ class MetricsManager:
         if period not in allowed_periods:
             period = "day"
 
-        # SQLite/Postgres date truncation aggregation
-        # Inside Docker, we run Postgres. We use date_trunc.
-        # Fallback to simple date conversion if connection is not postgres (e.g. tests running sqlite)
-        # We can dynamically inspect connection dialect.
-        dialect_name = session.bind.dialect.name
-        
-        if dialect_name == "postgresql":
-            trunc_field = func.date_trunc(period, Email.sent_at)
-        else:
-            # Fallback for SQLite testing (using strftime)
-            if period == "day":
-                trunc_field = func.strftime("%Y-%m-%d", Email.sent_at)
-            elif period == "week":
-                # Aggregate by year and week
-                trunc_field = func.strftime("%Y-W%W", Email.sent_at)
-            else:
-                trunc_field = func.strftime("%Y-%m", Email.sent_at)
+        # Postgres date truncation (day / week / month).
+        trunc_field = func.date_trunc(period, Email.sent_at)
 
         stmt = select(
             trunc_field.label("time_bucket"),

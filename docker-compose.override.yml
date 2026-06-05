@@ -1,0 +1,13 @@
+# Development overrides — applied automatically by `docker compose up`.
+# Re-adds hot-reload and live source bind-mounts that the production base image omits.
+# For a production-style run that ignores this file:
+#   docker compose -f docker-compose.yml up -d
+services:
+  backend:
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+    volumes:
+      - ./backend:/app
+
+  worker:
+    volumes:
+      - ./backend:/app

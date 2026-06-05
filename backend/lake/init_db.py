@@ -8,7 +8,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lake.database import engine, Base
 # Import models to register them on Base
-from lake.models import RawEmail, Email, PIIMapping, Rubric, RawCRMDeal, CRMDeal, CRMPIIMapping, DataSourceConfig
+from lake.models import RawEmail, Email, PIIMapping, Rubric, RawCRMDeal, CRMDeal, CRMPIIMapping, DataSourceConfig, User
 
 async def init_db():
     print("Initializing database...")
@@ -51,7 +51,24 @@ async def init_db():
             session.add(default_rubric)
             await session.commit()
             print("Default Rubric seeded successfully.")
-        
+
+        # Seed bootstrap admin user if no users exist
+        from config import settings
+        from api.auth import hash_password
+        result = await session.execute(select(User))
+        if not result.scalars().first():
+            admin_password = settings.effective_admin_password()
+            admin = User(
+                email=settings.admin_email,
+                hashed_password=hash_password(admin_password),
+                full_name="Administrator",
+                is_active=True,
+                is_admin=True,
+            )
+            session.add(admin)
+            await session.commit()
+            print(f"Seeded admin user '{settings.admin_email}'.")
+
     print("Database initialization complete.")
 
 if __name__ == "__main__":

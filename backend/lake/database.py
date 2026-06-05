@@ -3,9 +3,9 @@ from typing import AsyncGenerator
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from sqlalchemy.orm import DeclarativeBase
 
-# Database URL from environment variables, fallback to sqlite for local tests if DB_URL is missing
+# Database URL from environment variables. The application is Postgres + pgvector only.
 DATABASE_URL = os.getenv(
-    "DATABASE_URL", 
+    "DATABASE_URL",
     "postgresql+asyncpg://postgres:postgres@localhost:5432/klarlens"
 )
 

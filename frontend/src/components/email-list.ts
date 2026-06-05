@@ -25,6 +25,7 @@ export class EmailList extends LitElement {
   @state() private filterOpportunity: boolean | null = true; // Default to opportunities only
   @state() private filterReviewed: boolean | null = false;    // Default to unreviewed
   @state() private loading = false;
+  @state() private error: string | null = null;
 
   static styles = css`
     :host {
@@ -138,6 +139,45 @@ export class EmailList extends LitElement {
       gap: 1rem;
       align-items: center;
       position: relative;
+      /* button reset */
+      width: 100%;
+      font-family: inherit;
+      color: inherit;
+      text-align: left;
+    }
+
+    .email-card:focus-visible,
+    .filter-btn:focus-visible,
+    .btn-sync:focus-visible,
+    .btn-retry:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: 2px;
+    }
+
+    .error-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      background-color: var(--color-danger-glow, rgba(239, 68, 68, 0.1));
+      color: var(--color-danger);
+      border: 1px solid var(--color-danger);
+      border-radius: var(--radius-md);
+      padding: 0.75rem 1rem;
+      font-size: 0.85rem;
+      margin-bottom: 1rem;
+    }
+
+    .btn-retry {
+      background: var(--color-danger);
+      color: #fff;
+      border: none;
+      border-radius: var(--radius-sm);
+      padding: 0.4rem 0.85rem;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
     }
 
     .email-card:hover {
@@ -358,6 +398,7 @@ export class EmailList extends LitElement {
 
   async fetchEmails() {
     this.loading = true;
+    this.error = null;
     try {
       let url = '/api/v1/emails/?limit=50';
       if (this.filterOpportunity !== null) {
@@ -366,13 +407,15 @@ export class EmailList extends LitElement {
       if (this.filterReviewed !== null) {
         url += `&reviewed=${this.filterReviewed}`;
       }
-      
+
       const response = await fetch(url);
-      if (response.ok) {
-        this.emails = await response.json();
+      if (!response.ok) {
+        throw new Error(`Request failed (${response.status})`);
       }
+      this.emails = await response.json();
     } catch (e) {
-      console.error("Failed to fetch emails:", e);
+      console.error('Failed to fetch emails:', e);
+      this.error = 'Could not load the inbox. Check your connection and try again.';
     } finally {
       this.loading = false;
     }
@@ -474,9 +517,18 @@ export class EmailList extends LitElement {
             </button>
           </div>
 
-          ${this.loading 
-            ? html`<div class="loader"><div class="spinner"></div>Loading classified inbox...</div>` 
-            : this.emails.length === 0 
+          ${this.error
+            ? html`<div class="error-banner" role="alert">
+                <span>${this.error}</span>
+                <button class="btn-retry" @click=${() => this.fetchEmails()}>Retry</button>
+              </div>`
+            : ''}
+
+          ${this.loading
+            ? html`<div class="loader" role="status" aria-live="polite"><div class="spinner"></div>Loading classified inbox…</div>`
+            : this.error
+              ? ''
+              : this.emails.length === 0
               ? html`
                   <div class="empty-state">
                     <svg viewBox="0 0 24 24">
@@ -495,12 +547,15 @@ export class EmailList extends LitElement {
               : html`
                   <div class="list-container">
                     ${this.emails.map(email => html`
-                      <div 
-                        class="email-card urgency-${email.urgency || 1} ${this.selectedId === email.id ? 'selected' : ''}" 
+                      <button
+                        type="button"
+                        class="email-card urgency-${email.urgency || 1} ${this.selectedId === email.id ? 'selected' : ''}"
+                        aria-pressed=${this.selectedId === email.id ? 'true' : 'false'}
+                        aria-label=${`Email from ${this.formatSenderName(email.sender)}: ${email.subject}. Urgency ${email.urgency || 1} of 5.`}
                         @click=${() => this.selectEmail(email.id)}
                       >
-                        <div class="urgency-indicator"></div>
-                        
+                        <div class="urgency-indicator" aria-hidden="true"></div>
+
                         <div class="email-body">
                           <div class="email-meta">
                             <span class="sender">${this.formatSenderName(email.sender)}</span>
@@ -521,7 +576,7 @@ export class EmailList extends LitElement {
                             ? html`<span class="badge badge-reviewed">Reviewed</span>` 
                             : ''}
                         </div>
-                      </div>
+                      </button>
                     `)}
                   </div>
                 `}

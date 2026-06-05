@@ -1,4 +1,5 @@
 import abc
+import logging
 import os
 import random
 from typing import List, Optional
@@ -6,6 +7,52 @@ from google import genai
 from google.genai import types
 
 from api.schemas import StageBEvaluation
+
+logger = logging.getLogger(__name__)
+
+
+def rule_based_evaluation(email_body: str) -> StageBEvaluation:
+    """Deterministic keyword fallback used when no LLM is reachable (missing key or
+    provider error). Shared by all providers so the simulation logic lives in one place.
+    """
+    category = "Newsletter / Digest"
+    is_opp = False
+    urg = 1
+    intent = "General announcement, announcement digest or promotion."
+    summary = "Automatic marketing message or update."
+    action = "None / Archive"
+
+    body_lower = email_body.lower()
+    if any(k in body_lower for k in ["quote", "offer", "projekt", "development", "shop", "inquiry", "inquired"]):
+        category = "Project Proposal / Lead"
+        is_opp = True
+        urg = 4
+        intent = "Sender wants to request a custom software development quote."
+        summary = "Project development proposal inquiry."
+        action = "Schedule a follow-up call with the client."
+    elif any(k in body_lower for k in ["invoice", "rechnung", "billing", "debited"]):
+        category = "Existing Client / Query"
+        urg = 3
+        intent = "Billing query or invoice transmission."
+        summary = "Billing query."
+        action = "Verify billing details and route to finance."
+    elif any(k in body_lower for k in ["abwesenheit", "urlaub", "office"]):
+        category = "Administrative / Internal"
+        urg = 2
+        intent = "Out of office automatic message."
+        summary = "Automatic out of office responder."
+        action = "No action required."
+
+    return StageBEvaluation(
+        category=category,
+        sender_intent=intent,
+        is_business_opportunity=is_opp,
+        urgency=urg,
+        summary=summary,
+        suggested_action=action,
+        confidence=0.95,
+    )
+
 
 class LLMProvider(abc.ABC):
     """
@@ -44,7 +91,7 @@ class GeminiProvider(LLMProvider):
         # genai.Client picks up GEMINI_API_KEY from environment automatically
         api_key = os.getenv("GEMINI_API_KEY")
         if not api_key or api_key == "your-gemini-api-key-here":
-            print("WARNING: GEMINI_API_KEY not set. GeminiProvider will run in simulation mode.")
+            logger.warning("GEMINI_API_KEY not set. GeminiProvider will run in simulation mode.")
             self.client = None
         else:
             self.client = genai.Client()
@@ -88,44 +135,8 @@ class GeminiProvider(LLMProvider):
         If API Key is missing, evaluates using keywords for demo simulation.
         """
         if not self.client:
-            # Simulated Rule-based Classifier Fallback
-            category = "Newsletter / Digest"
-            is_opp = False
-            urg = 1
-            intent = "General announcement, announcement digest or promotion."
-            summary = "Automatic marketing message or update."
-            action = "None / Archive"
-
-            body_lower = email_body.lower()
-            if any(k in body_lower for k in ["quote", "offer", "projekt", "development", "shop", "inquiry", "inquired"]):
-                category = "Project Proposal / Lead"
-                is_opp = True
-                urg = 4
-                intent = "Sender wants to request a custom software development quote."
-                summary = "Project development proposal inquiry."
-                action = "Schedule a follow-up call with the client."
-            elif any(k in body_lower for k in ["invoice", "rechnung", "billing", "debited"]):
-                category = "Existing Client / Query"
-                urg = 3
-                intent = "Billing query or invoice transmission."
-                summary = "Billing query."
-                action = "Verify billing details and route to finance."
-            elif any(k in body_lower for k in ["abwesenheit", "urlaub", "office"]):
-                category = "Administrative / Internal"
-                urg = 2
-                intent = "Out of office automatic message."
-                summary = "Automatic out of office responder."
-                action = "No action required."
-
-            return StageBEvaluation(
-                category=category,
-                sender_intent=intent,
-                is_business_opportunity=is_opp,
-                urgency=urg,
-                summary=summary,
-                suggested_action=action,
-                confidence=0.95
-            )
+            # Simulated rule-based classifier fallback (no API key configured)
+            return rule_based_evaluation(email_body)
 
         prompt = f"""
 You are an expert business intelligence assistant. Your task is to evaluate the following email against the provided business rubric.
@@ -255,7 +266,7 @@ class OllamaProvider(LLMProvider):
                         return embedding + [0.0] * (384 - len(embedding))
                     return embedding
         except Exception as e:
-            print(f"[Ollama] Embedding failed: {e}. Falling back to mock embedding.")
+            logger.warning("[Ollama] Embedding failed: %s. Falling back to mock embedding.", e)
             
         # Fallback to reproducible mock embedding
         random.seed(hash(text))
@@ -313,46 +324,10 @@ class OllamaProvider(LLMProvider):
                         confidence=float(data.get("confidence", 0.5))
                     )
         except Exception as e:
-            print(f"[Ollama] Triage evaluation failed: {e}. Falling back to rule-based evaluation.")
-            
-        # Fallback to rule-based evaluation (using the exact same logic as GeminiProvider's simulation fallback)
-        category = "Newsletter / Digest"
-        is_opp = False
-        urg = 1
-        intent = "General announcement, announcement digest or promotion."
-        summary = "Automatic marketing message or update."
-        action = "None / Archive"
+            logger.warning("[Ollama] Triage evaluation failed: %s. Falling back to rule-based evaluation.", e)
 
-        body_lower = email_body.lower()
-        if any(k in body_lower for k in ["quote", "offer", "projekt", "development", "shop", "inquiry", "inquired"]):
-            category = "Project Proposal / Lead"
-            is_opp = True
-            urg = 4
-            intent = "Sender wants to request a custom software development quote."
-            summary = "Project development proposal inquiry."
-            action = "Schedule a follow-up call with the client."
-        elif any(k in body_lower for k in ["invoice", "rechnung", "billing", "debited"]):
-            category = "Existing Client / Query"
-            urg = 3
-            intent = "Billing query or invoice transmission."
-            summary = "Billing query."
-            action = "Verify billing details and route to finance."
-        elif any(k in body_lower for k in ["abwesenheit", "urlaub", "office"]):
-            category = "Administrative / Internal"
-            urg = 2
-            intent = "Out of office automatic message."
-            summary = "Automatic out of office responder."
-            action = "No action required."
-
-        return StageBEvaluation(
-            category=category,
-            sender_intent=intent,
-            is_business_opportunity=is_opp,
-            urgency=urg,
-            summary=summary,
-            suggested_action=action,
-            confidence=0.95
-        )
+        # Shared deterministic fallback (same logic as the no-key simulation path)
+        return rule_based_evaluation(email_body)
 
     async def chat_stream(self, prompt: str):
         model = os.getenv("LOCAL_MODEL", "gemma2")
@@ -377,7 +352,7 @@ class OllamaProvider(LLMProvider):
                             except Exception:
                                 pass
         except Exception as e:
-            print(f"[Ollama] Chat stream failed: {e}. Falling back to mock stream.")
+            logger.warning("[Ollama] Chat stream failed: %s. Falling back to mock stream.", e)
             sim_response = "I am operating in local simulation mode. Ollama model is offline."
             for word in sim_response.split(" "):
                 yield word + " "
@@ -402,7 +377,7 @@ class OllamaProvider(LLMProvider):
                 if resp.status_code == 200:
                     return resp.json().get("response", "")
         except Exception as e:
-            print(f"[Ollama] generate_text failed: {e}")
+            logger.warning("[Ollama] generate_text failed: %s", e)
         return ""
 
 
@@ -447,13 +422,13 @@ def get_llm_provider() -> LLMProvider:
 
     mode = get_llm_mode()
     if mode == "local":
-        print("Initialized Local-Only LLM Provider (Ollama)")
+        logger.info("Initialized Local-Only LLM Provider (Ollama)")
         _cached_provider = OllamaProvider()
     elif mode == "hybrid":
-        print("Initialized Hybrid LLM Provider (Ollama Embeddings + Gemini Cloud Triage)")
+        logger.info("Initialized Hybrid LLM Provider (Ollama Embeddings + Gemini Cloud Triage)")
         _cached_provider = HybridProvider()
     else:
-        print("Initialized Online-Only LLM Provider (Gemini)")
+        logger.info("Initialized Online-Only LLM Provider (Gemini)")
         _cached_provider = GeminiProvider()
         
     return _cached_provider

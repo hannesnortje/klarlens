@@ -1,5 +1,6 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { authorizeWsUrl } from '../auth';
 import './chart-bar';
 import './chart-line';
 
@@ -391,7 +392,7 @@ export class DataChat extends LitElement {
   private connectChatWebSocket() {
     const loc = window.location;
     const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${loc.host}/ws/chat`;
+    const wsUrl = authorizeWsUrl(`${proto}//${loc.host}/ws/chat`);
 
     this.ws = new WebSocket(wsUrl);
 

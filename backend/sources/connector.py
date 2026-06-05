@@ -1,6 +1,5 @@
 import abc
 import imaplib
-import email
 import asyncio
 import os
 import glob

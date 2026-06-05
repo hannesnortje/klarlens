@@ -1,5 +1,5 @@
-import os
 import json
+import logging
 import asyncio
 import redis
 import redis.asyncio as aioredis
@@ -7,8 +7,12 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from typing import Dict, List, Set
 from uuid import UUID
 
+from config import settings
 from lake.database import AsyncSessionLocal
+from api.auth import authenticate_ws_token
 from pipeline.retrieval import hybrid_retrieve_emails
+
+logger = logging.getLogger(__name__)
 from pipeline.triage import llm_provider
 from pipeline.analytics import (
     route_user_intent,
@@ -31,14 +35,14 @@ class ConnectionManager:
         if topic not in self.active_connections:
             self.active_connections[topic] = set()
         self.active_connections[topic].add(websocket)
-        print(f"WS Client connected to topic: {topic}. Total clients: {len(self.active_connections[topic])}")
+        logger.debug("WS Client connected to topic: %s. Total clients: %d", topic, len(self.active_connections[topic]))
 
     def disconnect(self, websocket: WebSocket, topic: str):
         if topic in self.active_connections:
             self.active_connections[topic].discard(websocket)
             if not self.active_connections[topic]:
                 del self.active_connections[topic]
-        print(f"WS Client disconnected from topic: {topic}")
+        logger.debug("WS Client disconnected from topic: %s", topic)
 
     async def send_personal_message(self, message: dict, websocket: WebSocket):
         await websocket.send_json(message)
@@ -64,21 +68,19 @@ manager = ConnectionManager()
 # Synchronous broadcast publisher (used by RQ workers to send progress)
 def publish_ws_message(topic: str, message: dict):
     try:
-        redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-        r = redis.from_url(redis_url)
+        r = redis.from_url(settings.redis_url)
         payload = json.dumps({"topic": topic, "message": message})
         r.publish("klarlens_ws_broadcast", payload)
-    except Exception as e:
-        print(f"Failed to publish WS message over Redis: {e}")
+    except Exception:
+        logger.exception("Failed to publish WS message over Redis")
 
 
 # Asynchronous listener running in FastAPI background task
 async def listen_to_redis_pubsub():
-    redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-    r = aioredis.from_url(redis_url)
+    r = aioredis.from_url(settings.redis_url)
     pubsub = r.pubsub()
     await pubsub.subscribe("klarlens_ws_broadcast")
-    print("FastAPI listening to Redis Pub/Sub channel 'klarlens_ws_broadcast'...")
+    logger.info("FastAPI listening to Redis Pub/Sub channel 'klarlens_ws_broadcast'...")
     
     try:
         while True:
@@ -90,24 +92,41 @@ async def listen_to_redis_pubsub():
                     msg = data.get("message")
                     if topic and msg:
                         await manager.broadcast(msg, topic)
-                except Exception as e:
-                    print(f"Error parsing Redis WS message: {e}")
+                except Exception:
+                    logger.exception("Error parsing Redis WS message")
             await asyncio.sleep(0.05)
     except asyncio.CancelledError:
-        print("Redis Pub/Sub WS listener cancelled.")
-    except Exception as e:
-        print(f"Error in Redis pub/sub WS subscriber loop: {e}")
+        logger.info("Redis Pub/Sub WS listener cancelled.")
+    except Exception:
+        logger.exception("Error in Redis pub/sub WS subscriber loop")
         await asyncio.sleep(5.0)
         asyncio.create_task(listen_to_redis_pubsub())
 
 
 router = APIRouter(prefix="/ws", tags=["WebSockets"])
 
+
+async def _ws_authenticate(websocket: WebSocket) -> bool:
+    """Validate the `token` query param during the WS handshake.
+
+    Returns True if authenticated; otherwise closes the socket and returns False.
+    """
+    token = websocket.query_params.get("token")
+    async with AsyncSessionLocal() as session:
+        user = await authenticate_ws_token(token, session)
+    if user is None:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return False
+    return True
+
+
 @router.websocket("/inbox")
 async def websocket_inbox(websocket: WebSocket):
     """
     WebSocket endpoint for live inbox updates (new email notifications).
     """
+    if not await _ws_authenticate(websocket):
+        return
     topic = "inbox"
     await manager.connect(websocket, topic)
     try:
@@ -124,6 +143,8 @@ async def websocket_jobs(websocket: WebSocket, job_id: str):
     """
     WebSocket endpoint to subscribe to the progress updates of a specific backlog job.
     """
+    if not await _ws_authenticate(websocket):
+        return
     topic = f"job_{job_id}"
     await manager.connect(websocket, topic)
     try:
@@ -141,8 +162,14 @@ async def websocket_chat(websocket: WebSocket):
     WebSocket endpoint for real-time streaming RAG & BI chat sessions.
     Queries pool emails/CRM deals or executes read-only SQL queries based on intent.
     """
+    token = websocket.query_params.get("token")
+    async with AsyncSessionLocal() as session:
+        user = await authenticate_ws_token(token, session)
+    if user is None:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
     await websocket.accept()
-    print("WS Client connected to Chat session.")
+    logger.debug("WS Client connected to Chat session.")
     try:
         while True:
             data = await websocket.receive_json()
@@ -263,6 +290,6 @@ Tell the user politely that no relevant email records were found in their proces
                 })
                 
     except WebSocketDisconnect:
-        print("WS Client disconnected from Chat session.")
-    except Exception as e:
-        print(f"Error in WebSocket Chat: {e}")
+        logger.debug("WS Client disconnected from Chat session.")
+    except Exception:
+        logger.exception("Error in WebSocket Chat")

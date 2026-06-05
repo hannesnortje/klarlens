@@ -1,5 +1,6 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { authorizeWsUrl } from '../auth';
 
 interface DataSource {
   id: string;
@@ -387,9 +388,8 @@ export class SourceConfig extends LitElement {
 
     const loc = window.location;
     const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${loc.host}/ws/jobs/${jobId}`;
+    const wsUrl = authorizeWsUrl(`${proto}//${loc.host}/ws/jobs/${jobId}`);
 
-    console.log(`Connecting to job websocket: ${wsUrl}`);
     this.ws = new WebSocket(wsUrl);
 
     this.ws.onmessage = (event) => {
@@ -419,14 +419,36 @@ export class SourceConfig extends LitElement {
 
   async handleIMAPSubmit(e: Event) {
     e.preventDefault();
+    
+    if (!this.imapName || !this.imapName.trim()) {
+      alert("Configuration Name is required.");
+      return;
+    }
+    if (!this.imapHost || !this.imapHost.trim()) {
+      alert("IMAP Host Address is required.");
+      return;
+    }
+    if (!this.imapPort) {
+      alert("Port is required.");
+      return;
+    }
+    if (!this.imapUsername || !this.imapUsername.trim()) {
+      alert("Username (Email) is required.");
+      return;
+    }
+    if (!this.imapPassword || !this.imapPassword.trim()) {
+      alert("Password is required.");
+      return;
+    }
+
     const payload = {
-      name: this.imapName,
+      name: this.imapName.trim(),
       source_type: 'imap',
       config: {
-        host: this.imapHost,
+        host: this.imapHost.trim(),
         port: Number(this.imapPort),
-        username: this.imapUsername,
-        folder: this.imapFolder
+        username: this.imapUsername.trim(),
+        folder: (this.imapFolder || 'INBOX').trim()
       },
       credentials: {
         password: this.imapPassword
@@ -442,19 +464,37 @@ export class SourceConfig extends LitElement {
       if (res.ok) {
         this.resetIMAPForm();
         this.fetchSources();
+      } else {
+        const errorData = await res.json().catch(() => ({}));
+        const detail = errorData.detail || res.statusText || 'Unknown error';
+        alert(`Failed to save IMAP source: ${JSON.stringify(detail)}`);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to save IMAP configuration:", err);
+      alert(`Network error: ${err.message || err}`);
+    } finally {
+      // Don't retain the plaintext password in component state beyond the request.
+      this.imapPassword = '';
     }
   }
 
   async handleAppleSubmit(e: Event) {
     e.preventDefault();
+
+    if (!this.appleName || !this.appleName.trim()) {
+      alert("Configuration Name is required.");
+      return;
+    }
+    if (!this.applePath || !this.applePath.trim()) {
+      alert("Mail Directory Absolute Path is required.");
+      return;
+    }
+
     const payload = {
-      name: this.appleName,
+      name: this.appleName.trim(),
       source_type: 'apple_mail',
       config: {
-        mail_dir: this.applePath
+        mail_dir: this.applePath.trim()
       }
     };
 
@@ -467,9 +507,14 @@ export class SourceConfig extends LitElement {
       if (res.ok) {
         this.resetAppleForm();
         this.fetchSources();
+      } else {
+        const errorData = await res.json().catch(() => ({}));
+        const detail = errorData.detail || res.statusText || 'Unknown error';
+        alert(`Failed to save Apple Mail source: ${JSON.stringify(detail)}`);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to save Apple Mail configuration:", err);
+      alert(`Network error: ${err.message || err}`);
     }
   }
 
@@ -544,27 +589,27 @@ export class SourceConfig extends LitElement {
                 <form @submit=${this.handleIMAPSubmit} style="display: flex; flex-direction: column; gap: 1rem;">
                   <div class="form-group">
                     <label>Configuration Name</label>
-                    <input type="text" placeholder="e.g. Work Mailbox" .value=${this.imapName} @input=${(e: InputEvent) => this.imapName = (e.target as HTMLInputElement).value} required>
+                    <input type="text" aria-label="Configuration Name" placeholder="e.g. Work Mailbox" .value=${this.imapName} @input=${(e: InputEvent) => this.imapName = (e.target as HTMLInputElement).value}>
                   </div>
                   <div class="form-group">
                     <label>IMAP Host Address</label>
-                    <input type="text" placeholder="imap.example.com" .value=${this.imapHost} @input=${(e: InputEvent) => this.imapHost = (e.target as HTMLInputElement).value} required>
+                    <input type="text" aria-label="IMAP Host Address" placeholder="imap.example.com" .value=${this.imapHost} @input=${(e: InputEvent) => this.imapHost = (e.target as HTMLInputElement).value}>
                   </div>
                   <div class="form-group">
                     <label>Port</label>
-                    <input type="number" .value=${this.imapPort.toString()} @input=${(e: InputEvent) => this.imapPort = Number((e.target as HTMLInputElement).value)} required>
+                    <input type="number" aria-label="Port" .value=${this.imapPort.toString()} @input=${(e: InputEvent) => this.imapPort = Number((e.target as HTMLInputElement).value)}>
                   </div>
                   <div class="form-group">
                     <label>Username (Email)</label>
-                    <input type="email" placeholder="user@example.com" .value=${this.imapUsername} @input=${(e: InputEvent) => this.imapUsername = (e.target as HTMLInputElement).value} required>
+                    <input type="email" aria-label="Username (Email)" placeholder="user@example.com" .value=${this.imapUsername} @input=${(e: InputEvent) => this.imapUsername = (e.target as HTMLInputElement).value}>
                   </div>
                   <div class="form-group">
                     <label>Password</label>
-                    <input type="password" placeholder="••••••••••••" .value=${this.imapPassword} @input=${(e: InputEvent) => this.imapPassword = (e.target as HTMLInputElement).value} required>
+                    <input type="password" aria-label="Password" autocomplete="off" placeholder="••••••••••••" .value=${this.imapPassword} @input=${(e: InputEvent) => this.imapPassword = (e.target as HTMLInputElement).value}>
                   </div>
                   <div class="form-group">
                     <label>Folder Path</label>
-                    <input type="text" placeholder="INBOX" .value=${this.imapFolder} @input=${(e: InputEvent) => this.imapFolder = (e.target as HTMLInputElement).value}>
+                    <input type="text" aria-label="Folder Path" placeholder="INBOX" .value=${this.imapFolder} @input=${(e: InputEvent) => this.imapFolder = (e.target as HTMLInputElement).value}>
                   </div>
                   <button type="submit" class="btn btn-primary" style="margin-top: 0.5rem;">Save IMAP Source</button>
                 </form>
@@ -577,11 +622,11 @@ export class SourceConfig extends LitElement {
                 <form @submit=${this.handleAppleSubmit} style="display: flex; flex-direction: column; gap: 1rem;">
                   <div class="form-group">
                     <label>Configuration Name</label>
-                    <input type="text" placeholder="e.g. Local Apple Mail Backup" .value=${this.appleName} @input=${(e: InputEvent) => this.appleName = (e.target as HTMLInputElement).value} required>
+                    <input type="text" placeholder="e.g. Local Apple Mail Backup" .value=${this.appleName} @input=${(e: InputEvent) => this.appleName = (e.target as HTMLInputElement).value}>
                   </div>
                   <div class="form-group">
                     <label>Mail Directory Absolute Path</label>
-                    <input type="text" placeholder="/home/user/Library/Mail/V10/..." .value=${this.applePath} @input=${(e: InputEvent) => this.applePath = (e.target as HTMLInputElement).value} required>
+                    <input type="text" placeholder="/home/user/Library/Mail/V10/..." .value=${this.applePath} @input=${(e: InputEvent) => this.applePath = (e.target as HTMLInputElement).value}>
                   </div>
                   <button type="submit" class="btn btn-primary" style="margin-top: 0.5rem;">Save Local Directory</button>
                 </form>
