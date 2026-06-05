@@ -27,12 +27,17 @@ class LLMProvider(abc.ABC):
         """Asynchronously stream tokens back from the LLM for a given prompt."""
         pass
 
+    @abc.abstractmethod
+    async def generate_text(self, prompt: str) -> str:
+        """Generate text response from a prompt."""
+        pass
+
 
 class GeminiProvider(LLMProvider):
     """
     Gemini API implementation using the google-genai SDK.
     """
-    def __init__(self, model_name: str = "gemini-2.5-flash", embedding_model: str = "text-embedding-004"):
+    def __init__(self, model_name: str = "gemini-2.5-flash", embedding_model: str = "gemini-embedding-2"):
         self.model_name = model_name
         self.embedding_model = embedding_model
         
@@ -46,7 +51,7 @@ class GeminiProvider(LLMProvider):
 
     async def get_embedding(self, text: str) -> List[float]:
         """
-        Generate embedding vector using text-embedding-004.
+        Generate embedding vector using gemini-embedding-2.
         If API Key is missing, yields a deterministic simulated vector.
         """
         if not text.strip():
@@ -205,6 +210,24 @@ Analyze the email carefully and output your evaluation matching the requested JS
             except queue.Empty:
                 await asyncio.sleep(0.02)
 
+    async def generate_text(self, prompt: str) -> str:
+        """Generate text from a prompt using Gemini."""
+        if not self.client:
+            return ""
+        
+        def _generate():
+            response = self.client.models.generate_content(
+                model=self.model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=0.1,
+                )
+            )
+            return response.text
+
+        import asyncio
+        return await asyncio.to_thread(_generate)
+
 
 class OllamaProvider(LLMProvider):
     """
@@ -360,6 +383,28 @@ class OllamaProvider(LLMProvider):
                 yield word + " "
                 await asyncio.sleep(0.02)
 
+    async def generate_text(self, prompt: str) -> str:
+        """Generate text from a prompt using Ollama."""
+        model = os.getenv("LOCAL_MODEL", "gemma2")
+        ollama_url = os.getenv("OLLAMA_URL", "http://ollama:11434").rstrip("/")
+        
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=45.0) as client:
+                resp = await client.post(
+                    f"{ollama_url}/api/generate",
+                    json={
+                        "model": model,
+                        "prompt": prompt,
+                        "stream": False
+                    }
+                )
+                if resp.status_code == 200:
+                    return resp.json().get("response", "")
+        except Exception as e:
+            print(f"[Ollama] generate_text failed: {e}")
+        return ""
+
 
 class HybridProvider(LLMProvider):
     """
@@ -379,6 +424,9 @@ class HybridProvider(LLMProvider):
     async def chat_stream(self, prompt: str):
         async for token in self.online.chat_stream(prompt):
             yield token
+
+    async def generate_text(self, prompt: str) -> str:
+        return await self.online.generate_text(prompt)
 
 
 def get_llm_mode() -> str:

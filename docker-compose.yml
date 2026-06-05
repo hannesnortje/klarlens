@@ -69,6 +69,10 @@ services:
       - OLLAMA_URL=${OLLAMA_URL:-http://ollama:11434}
       - LOCAL_MODEL=${LOCAL_MODEL:-gemma2}
       - LOCAL_EMBEDDING_MODEL=${LOCAL_EMBEDDING_MODEL:-nomic-embed-text}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}
+      - GOOGLE_REDIRECT_URI=${GOOGLE_REDIRECT_URI}
+      - FRONTEND_URL=${FRONTEND_URL}
     depends_on:
       - db
       - redis
@@ -95,6 +99,10 @@ services:
       - OLLAMA_URL=${OLLAMA_URL:-http://ollama:11434}
       - LOCAL_MODEL=${LOCAL_MODEL:-gemma2}
       - LOCAL_EMBEDDING_MODEL=${LOCAL_EMBEDDING_MODEL:-nomic-embed-text}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}
+      - GOOGLE_REDIRECT_URI=${GOOGLE_REDIRECT_URI}
+      - FRONTEND_URL=${FRONTEND_URL}
     depends_on:
       - db
       - redis

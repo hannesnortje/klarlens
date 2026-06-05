@@ -27,7 +27,7 @@ task_queue = Queue("backlog", connection=redis_conn)
 def get_google_client_config():
     client_id = os.getenv("GOOGLE_CLIENT_ID")
     client_secret = os.getenv("GOOGLE_CLIENT_SECRET")
-    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8000/api/v1/sources/oauth/google/callback")
+    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8080/api/v1/sources/oauth/google/callback")
     
     if not client_id or not client_secret:
         return None
@@ -105,7 +105,7 @@ async def trigger_source_sync(source_id: UUID, db: AsyncSession = Depends(get_db
 async def google_oauth_login():
     """Generates the authorization URL and redirects the user to Google Auth screen."""
     client_config = get_google_client_config()
-    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8000/api/v1/sources/oauth/google/callback")
+    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8080/api/v1/sources/oauth/google/callback")
     
     if not client_config:
         # Mock mode fallback if no google credentials set
@@ -115,7 +115,8 @@ async def google_oauth_login():
 
     flow = Flow.from_client_config(
         client_config,
-        scopes=["https://www.googleapis.com/auth/gmail.readonly"]
+        scopes=["https://www.googleapis.com/auth/gmail.readonly"],
+        autogenerate_code_verifier=False
     )
     flow.redirect_uri = redirect_uri
     
@@ -134,7 +135,7 @@ async def google_oauth_callback(
     db: AsyncSession = Depends(get_db)
 ):
     """Callback receiver that exchanges the code for tokens and saves config."""
-    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8000/api/v1/sources/oauth/google/callback")
+    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8080/api/v1/sources/oauth/google/callback")
     frontend_redirect_host = os.getenv("FRONTEND_URL", "http://localhost:5173")
     
     if code == "mock_oauth_code_xyz":
@@ -168,7 +169,8 @@ async def google_oauth_callback(
 
     flow = Flow.from_client_config(
         client_config,
-        scopes=["https://www.googleapis.com/auth/gmail.readonly"]
+        scopes=["https://www.googleapis.com/auth/gmail.readonly"],
+        autogenerate_code_verifier=False
     )
     flow.redirect_uri = redirect_uri
     

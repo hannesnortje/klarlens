@@ -85,6 +85,8 @@ async def run_triage_pipeline(raw_email_id: uuid.UUID, db_session: AsyncSession)
         body = payload.get("body", "")
         sent_at_str = payload.get("sent_at")
         sent_at = datetime.fromisoformat(sent_at_str) if sent_at_str else raw_email.received_at
+        if sent_at and sent_at.tzinfo is not None:
+            sent_at = sent_at.replace(tzinfo=None)
         thread_id = payload.get("thread_id", str(raw_email_id))
         recipients = payload.get("recipients", [])
 

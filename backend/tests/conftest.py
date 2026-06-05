@@ -61,10 +61,77 @@ def mock_llm_provider(monkeypatch):
         sim_response = "Mocked chat streaming response from LLM."
         for word in sim_response.split(" "):
             yield word + " "
+
+    async def mock_generate_text(prompt):
+        import re
+        prompt_upper = prompt.upper()
+        
+        # Helper to extract the actual query part from prompt to avoid matching keywords in templates
+        def get_query_text():
+            lines = prompt.splitlines()
+            for i, line in enumerate(lines):
+                if "query:" in line.lower():
+                    parts = line.split(":", 1)
+                    if len(parts) > 1 and parts[1].strip():
+                        return parts[1].strip().lower()
+                    if i + 1 < len(lines) and lines[i+1].strip():
+                        return lines[i+1].strip().lower()
+            return prompt.lower()
+
+        query_text = get_query_text()
+
+        if "POSTGRESQL EXPERT" in prompt_upper:
+            # SQL generator mock
+            if "crm" in query_text:
+                return "SELECT deal_stage, COUNT(*) FROM pool.crm_deals GROUP BY deal_stage;"
+            return "SELECT category, COUNT(*) FROM pool.emails GROUP BY category;"
+        
+        if "INTENT CLASSIFIER" in prompt_upper:
+            # Intent classifier mock
+            # Check for words with word boundaries to avoid matching prefix substring e.g. summarize -> sum
+            analytics_keywords = [
+                r"\bcount\b", r"\bhow many\b", r"\baverage\b", r"\btotal\b", r"\bchart\b", 
+                r"\bsum\b", r"\bavg\b", r"\btrend\b", r"\breceived per\b", r"\bdeals per\b"
+            ]
+            if any(re.search(pattern, query_text) for pattern in analytics_keywords):
+                return "ANALYTICS"
+            return "RETRIEVAL"
+            
+        if "UX AND BUSINESS" in prompt_upper:
+            import json
+            # Visualization classifier mock
+            if "received per day" in query_text or "over time" in query_text:
+                return json.dumps({
+                    "type": "chart_line",
+                    "config": {
+                        "title": "Emails Trend",
+                        "xKey": "day",
+                        "yKey": "count"
+                    }
+                })
+            if "total crm" in query_text or "average" in query_text or "total" in query_text:
+                return json.dumps({
+                    "type": "metric_value",
+                    "config": {
+                        "title": "Total deals",
+                        "valueKey": "total_deals"
+                    }
+                })
+            return json.dumps({
+                "type": "chart_bar",
+                "config": {
+                    "title": "Mocked LLM Chart",
+                    "xKey": "category",
+                    "yKey": "count"
+                }
+            })
+        return "mocked response"
             
     monkeypatch.setattr(llm_provider, "get_embedding", mock_get_embedding)
     monkeypatch.setattr(llm_provider, "evaluate_email", mock_evaluate_email)
     monkeypatch.setattr(llm_provider, "chat_stream", mock_chat_stream)
+    monkeypatch.setattr(llm_provider, "generate_text", mock_generate_text)
+
 
 # Async database setup fixture
 @pytest_asyncio.fixture(scope="session")
