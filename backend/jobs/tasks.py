@@ -298,10 +298,62 @@ def ingest_emails_task(
         raise
 
 
-async def async_run_source_sync(job_id: str, source_config_id_str: str):
-    from lake.models import DataSourceConfig, RawEmail
+def is_job_cancelled(job_id: str) -> bool:
+    """A cancel request is a Redis flag set by POST /jobs/{job_id}/cancel."""
+    return bool(redis_conn.exists(f"job_cancel_{job_id}"))
+
+
+async def _save_raw_batch(source_config_id, clean_emails) -> List[uuid.UUID]:
+    """Persist one batch into the raw lake with a single batched dedup query.
+    Returns the ids of the newly inserted RawEmail rows."""
+    if not clean_emails:
+        return []
+
+    new_ids: List[uuid.UUID] = []
+    async with AsyncSessionLocal() as session:
+        msg_ids = [ce.message_id for ce in clean_emails]
+        dup_stmt = select(RawEmail.message_id).where(RawEmail.message_id.in_(msg_ids))
+        dup_res = await session.execute(dup_stmt)
+        existing = set(dup_res.scalars().all())
+
+        seen_in_batch = set()
+        for ce in clean_emails:
+            if ce.message_id in existing or ce.message_id in seen_in_batch:
+                continue
+            seen_in_batch.add(ce.message_id)
+
+            raw_id = uuid.uuid4()
+            session.add(RawEmail(
+                id=raw_id,
+                source_id=str(source_config_id),
+                message_id=ce.message_id,
+                received_at=ce.sent_at.replace(tzinfo=None) if ce.sent_at else datetime.utcnow(),
+                payload={
+                    "subject": ce.subject,
+                    "sender": ce.sender,
+                    "recipients": [{"name": r.name, "email": r.email} for r in ce.recipients],
+                    "sent_at": ce.sent_at.isoformat() if ce.sent_at else datetime.utcnow().isoformat(),
+                    "body": ce.body,
+                    "thread_id": ce.thread_id,
+                    "message_id": ce.message_id
+                },
+                status="unprocessed"
+            ))
+            new_ids.append(raw_id)
+
+        await session.commit()
+    return new_ids
+
+
+async def async_run_source_sync(
+    job_id: str,
+    source_config_id_str: str,
+    mode: str = "incremental",
+    max_emails: int | None = None,
+    analyze: bool = True,
+):
+    from lake.models import DataSourceConfig
     from sources.connector import IMAPConnector, GmailAPIConnector, AppleMailConnector
-    import uuid
 
     source_config_id = uuid.UUID(source_config_id_str)
     
@@ -368,91 +420,91 @@ async def async_run_source_sync(job_id: str, source_config_id_str: str):
                 db_source.credentials = encrypt_json(connector.token_info)
                 await session.commit()
 
+        fetch_label = "Importing mailbox history" if mode == "backfill" else "Fetching recent messages"
         publish_ws_message(f"job_{job_id}", {
             "status": "running",
             "progress": 20,
-            "message": f"Fetching recent messages from {source_name}..."
+            "message": f"{fetch_label} from {source_name}..."
         })
 
         limit = config.get("limit", 100)
+        batch_size = int(config.get("batch_size", 100))
         last_sync = source.last_sync_at
-        
-        if last_sync:
-            clean_emails = await connector.fetch_since(since_date=last_sync)
+
+        total_fetched = 0
+        total_new = 0
+        total_dupes = 0
+        cancelled = False
+
+        async def ingest_batch(batch):
+            nonlocal total_fetched, total_new, total_dupes
+            total_fetched += len(batch)
+            new_ids = await _save_raw_batch(source_config_id, batch)
+            total_new += len(new_ids)
+            total_dupes += len(batch) - len(new_ids)
+
+            if analyze:
+                for raw_id in new_ids:
+                    task_queue.enqueue(process_email_task, str(raw_id))
+
+            # Total is unknown for most sources; with max_emails we can show a
+            # real ratio, otherwise creep toward 90% and jump to 100 at the end.
+            if max_emails:
+                progress = 20 + int(70 * min(1.0, total_fetched / max_emails))
+            else:
+                progress = min(90, 20 + total_fetched // max(1, batch_size // 10))
+            publish_ws_message(f"job_{job_id}", {
+                "status": "running",
+                "progress": progress,
+                "message": f"Ingested {total_fetched} messages ({total_new} new, {total_dupes} already known)..."
+            })
+
+        if mode == "backfill":
+            async for batch in connector.fetch_history(batch_size=batch_size, max_emails=max_emails):
+                if is_job_cancelled(job_id):
+                    cancelled = True
+                    break
+                await ingest_batch(batch)
+        elif last_sync:
+            async for batch in connector.fetch_since(since_date=last_sync, batch_size=batch_size):
+                if is_job_cancelled(job_id):
+                    cancelled = True
+                    break
+                await ingest_batch(batch)
         else:
-            clean_emails = await connector.fetch_recent(limit=limit)
+            await ingest_batch(await connector.fetch_recent(limit=limit))
 
         await connector.disconnect()
 
-        publish_ws_message(f"job_{job_id}", {
-            "status": "running",
-            "progress": 50,
-            "message": f"Saving {len(clean_emails)} messages to Raw Lake..."
-        })
+        if cancelled:
+            # Keep what was ingested; do NOT advance last_sync_at so the next
+            # run re-covers the window (dedup absorbs the overlap).
+            publish_ws_message(f"job_{job_id}", {
+                "status": "cancelled",
+                "progress": 100,
+                "message": f"Sync cancelled. {total_new} new messages already ingested were kept."
+            })
+            return
 
-        raw_emails_to_process = []
+        # Success: advance the incremental checkpoint.
         async with AsyncSessionLocal() as session:
-            for ce in clean_emails:
-                dup_stmt = select(RawEmail).where(RawEmail.message_id == ce.message_id)
-                dup_res = await session.execute(dup_stmt)
-                if dup_res.scalars().first():
-                    continue
-
-                raw_id = uuid.uuid4()
-                raw_email = RawEmail(
-                    id=raw_id,
-                    source_id=str(source_config_id),
-                    message_id=ce.message_id,
-                    received_at=ce.sent_at.replace(tzinfo=None) if ce.sent_at else datetime.utcnow(),
-                    payload={
-                        "subject": ce.subject,
-                        "sender": ce.sender,
-                        "recipients": [{"name": r.name, "email": r.email} for r in ce.recipients],
-                        "sent_at": ce.sent_at.isoformat() if ce.sent_at else datetime.utcnow().isoformat(),
-                        "body": ce.body,
-                        "thread_id": ce.thread_id,
-                        "message_id": ce.message_id
-                    },
-                    status="unprocessed"
-                )
-                session.add(raw_email)
-                raw_emails_to_process.append(raw_email)
-            
             update_sync_stmt = select(DataSourceConfig).where(DataSourceConfig.id == source_config_id)
             res = await session.execute(update_sync_stmt)
             db_source = res.scalar_one()
             db_source.last_sync_at = datetime.utcnow()
-            
             await session.commit()
 
-        total_emails = len(raw_emails_to_process)
-        if total_emails == 0:
-            publish_ws_message(f"job_{job_id}", {
-                "status": "completed",
-                "progress": 100,
-                "message": f"Ingestion completed. No new messages found for {source_name}."
-            })
-            return
-
-        publish_ws_message(f"job_{job_id}", {
-            "status": "running",
-            "progress": 60,
-            "message": f"Enqueuing {total_emails} messages for classification..."
-        })
-
-        for idx, re_email in enumerate(raw_emails_to_process):
-            task_queue.enqueue(process_email_task, str(re_email.id))
-            progress_percentage = 60 + int((idx + 1) / total_emails * 40)
-            publish_ws_message(f"job_{job_id}", {
-                "status": "running",
-                "progress": progress_percentage,
-                "message": f"Processing message {idx + 1} of {total_emails}..."
-            })
+        if total_new == 0:
+            summary = f"Ingestion completed. No new messages found for {source_name} ({total_dupes} already known)."
+        elif analyze:
+            summary = f"Sync complete for {source_name}: {total_new} new messages, {total_dupes} duplicates skipped. Enqueued {total_new} classification tasks."
+        else:
+            summary = f"Import complete for {source_name}: {total_new} new messages stored unanalysed ({total_dupes} duplicates skipped). Use 'Process now' to analyse them."
 
         publish_ws_message(f"job_{job_id}", {
             "status": "completed",
             "progress": 100,
-            "message": f"Sync complete for {source_name}. Enqueued {total_emails} classification tasks."
+            "message": summary
         })
 
     except Exception as e:
@@ -465,12 +517,18 @@ async def async_run_source_sync(job_id: str, source_config_id_str: str):
         })
 
 
-def run_source_sync_task(job_id: str, source_config_id_str: str):
+def run_source_sync_task(
+    job_id: str,
+    source_config_id_str: str,
+    mode: str = "incremental",
+    max_emails: int | None = None,
+    analyze: bool = True,
+):
     """
     RQ Task: Ingest and process messages from a specified DataSourceConfig.
     """
     try:
-        asyncio.run(async_run_source_sync(job_id, source_config_id_str))
+        asyncio.run(async_run_source_sync(job_id, source_config_id_str, mode, max_emails, analyze))
     except Exception as e:
         logger.exception("run_source_sync_task failed for job_id=%s", job_id)
         publish_ws_message(f"job_{job_id}", {

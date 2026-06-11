@@ -3,17 +3,17 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from typing import List
+from sqlalchemy import select, func
+from typing import List, Optional
 from uuid import UUID
 from rq import Queue
 from redis import Redis
 
 from config import settings
 from lake.database import get_db
-from lake.models import DataSourceConfig
+from lake.models import DataSourceConfig, RawEmail
 from api.auth import get_current_user
-from api.schemas import DataSourceConfigCreate, DataSourceConfigResponse
+from api.schemas import DataSourceConfigCreate, DataSourceConfigResponse, SyncTriggerRequest
 from gateway.crypto import encrypt_json
 
 # Google OAuth imports
@@ -52,10 +52,24 @@ def get_google_client_config():
 
 @router.get("/", response_model=List[DataSourceConfigResponse], dependencies=auth_required)
 async def list_sources(db: AsyncSession = Depends(get_db)):
-    """List all configured ingestion data sources."""
+    """List all configured ingestion data sources, with their unprocessed-email counts."""
     stmt = select(DataSourceConfig).order_by(DataSourceConfig.created_at)
     res = await db.execute(stmt)
-    return res.scalars().all()
+    sources = res.scalars().all()
+
+    counts_stmt = (
+        select(RawEmail.source_id, func.count())
+        .where(RawEmail.status == "unprocessed")
+        .group_by(RawEmail.source_id)
+    )
+    counts = {row[0]: row[1] for row in (await db.execute(counts_stmt)).all()}
+
+    out = []
+    for source in sources:
+        item = DataSourceConfigResponse.model_validate(source)
+        item.unprocessed_count = counts.get(str(source.id), 0)
+        out.append(item)
+    return out
 
 
 @router.post("/", response_model=DataSourceConfigResponse, status_code=status.HTTP_201_CREATED, dependencies=auth_required)
@@ -90,8 +104,17 @@ async def delete_source(source_id: UUID, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/{source_id}/sync", status_code=status.HTTP_202_ACCEPTED, dependencies=auth_required)
-async def trigger_source_sync(source_id: UUID, db: AsyncSession = Depends(get_db)):
-    """Trigger background email ingestion sync for the specified source."""
+async def trigger_source_sync(
+    source_id: UUID,
+    payload: Optional[SyncTriggerRequest] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Trigger background email ingestion for the specified source.
+
+    Without a body this is the classic incremental sync. With
+    {"mode": "backfill"} the full mailbox history is imported in batches,
+    optionally capped by max_emails and with AI analysis deferred (analyze=false).
+    """
     stmt = select(DataSourceConfig).where(DataSourceConfig.id == source_id)
     res = await db.execute(stmt)
     source = res.scalar_one_or_none()
@@ -101,10 +124,44 @@ async def trigger_source_sync(source_id: UUID, db: AsyncSession = Depends(get_db
     # Importing dynamically to avoid circular import loops
     from jobs.tasks import run_source_sync_task
 
+    opts = payload or SyncTriggerRequest()
     job_id = str(uuid.uuid4())
-    task_queue.enqueue(run_source_sync_task, job_id, str(source_id))
+    # A history import can run far longer than RQ's 180s default timeout.
+    job_timeout = 2 * 60 * 60 if opts.mode == "backfill" else 15 * 60
+    task_queue.enqueue(
+        run_source_sync_task,
+        job_id,
+        str(source_id),
+        opts.mode,
+        opts.max_emails,
+        opts.analyze,
+        job_timeout=job_timeout,
+    )
 
-    return {"job_id": job_id, "status": "sync_enqueued"}
+    return {"job_id": job_id, "status": "sync_enqueued", "mode": opts.mode}
+
+
+@router.post("/{source_id}/process-unprocessed", status_code=status.HTTP_202_ACCEPTED, dependencies=auth_required)
+async def process_unprocessed(source_id: UUID, db: AsyncSession = Depends(get_db)):
+    """Enqueue AI pipeline processing for this source's raw-lake emails that were
+    imported without analysis (e.g. a backfill with analyze=false)."""
+    stmt = select(DataSourceConfig).where(DataSourceConfig.id == source_id)
+    res = await db.execute(stmt)
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Data source config not found")
+
+    from jobs.tasks import process_email_task
+
+    ids_stmt = select(RawEmail.id).where(
+        RawEmail.source_id == str(source_id),
+        RawEmail.status == "unprocessed",
+    )
+    raw_ids = (await db.execute(ids_stmt)).scalars().all()
+
+    for raw_id in raw_ids:
+        task_queue.enqueue(process_email_task, str(raw_id))
+
+    return {"enqueued": len(raw_ids)}
 
 
 # --- Google OAuth Flow (PKCE-enabled) ---

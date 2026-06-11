@@ -219,3 +219,193 @@ async def test_async_run_source_sync(mock_publish, db_session, tmp_path):
         res = await db_session.execute(stmt)
         db_source = res.scalar_one()
         assert db_source.last_sync_at is not None
+
+
+# --- History backfill (P7) ---
+
+def _write_emlx(directory, n: int, subject: str, msg_id: str):
+    raw = (
+        b"From: Sender <s@biz.com>\n"
+        b"To: me@klarlens.com\n"
+        + f"Subject: {subject}\n".encode()
+        + b"Date: Thu, 04 Jun 2026 12:30:00 +0200\n"
+        + f"Message-ID: <{msg_id}>\n".encode()
+        + b"\n"
+        + b"Body content."
+    )
+    payload = f"{len(raw)}\n".encode("ascii") + raw + b"\n"
+    (directory / f"{n}.emlx").write_bytes(payload)
+
+
+@pytest.mark.asyncio
+async def test_trigger_backfill_sync_endpoint(async_client, db_session):
+    source = DataSourceConfig(
+        name="Backfill Trigger Test",
+        source_type="imap",
+        config={"host": "imap.test.com", "username": "user@test.com"},
+        is_active=True
+    )
+    db_session.add(source)
+    await db_session.commit()
+    await db_session.refresh(source)
+
+    with patch("api.router_sources.task_queue.enqueue") as mock_enqueue:
+        response = await async_client.post(
+            f"/api/v1/sources/{source.id}/sync",
+            json={"mode": "backfill", "max_emails": 500, "analyze": False},
+        )
+        assert response.status_code == 202
+        data = response.json()
+        assert data["mode"] == "backfill"
+
+        args, kwargs = mock_enqueue.call_args
+        # (task, job_id, source_id, mode, max_emails, analyze)
+        assert args[3] == "backfill"
+        assert args[4] == 500
+        assert args[5] is False
+        # Backfills get a long explicit timeout instead of RQ's 180s default.
+        assert kwargs["job_timeout"] == 2 * 60 * 60
+
+
+@pytest.mark.asyncio
+@patch("jobs.tasks.is_job_cancelled", return_value=False)
+@patch("jobs.tasks.publish_ws_message")
+async def test_backfill_ingests_all_in_batches_and_dedups(mock_publish, mock_cancel, db_session, tmp_path):
+    mail_dir = tmp_path / "HistoryMail"
+    inbox_dir = mail_dir / "INBOX"
+    inbox_dir.mkdir(parents=True)
+    for i in range(7):
+        _write_emlx(inbox_dir, i, f"History email {i}", f"hist-{i}")
+
+    source = DataSourceConfig(
+        name="History Import Test",
+        source_type="apple_mail",
+        config={"mail_dir": str(mail_dir), "batch_size": 3},
+        is_active=True
+    )
+    db_session.add(source)
+    await db_session.commit()
+    await db_session.refresh(source)
+
+    with patch("jobs.tasks.task_queue.enqueue") as mock_enqueue, \
+         patch("jobs.tasks.AsyncSessionLocal", return_value=MockSessionContext(db_session)):
+        # Import with AI analysis deferred
+        await async_run_source_sync("bf-job-1", str(source.id), mode="backfill", analyze=False)
+
+        stmt = select(RawEmail).where(RawEmail.message_id.like("<hist-%"))
+        rows = (await db_session.execute(stmt)).scalars().all()
+        assert len(rows) == 7
+        assert all(r.status == "unprocessed" for r in rows)
+        # analyze=False must not enqueue any pipeline work
+        assert not mock_enqueue.called
+
+        # Re-running the same import only finds duplicates
+        await async_run_source_sync("bf-job-2", str(source.id), mode="backfill", analyze=True)
+        rows = (await db_session.execute(stmt)).scalars().all()
+        assert len(rows) == 7
+        assert not mock_enqueue.called
+
+        # max_emails caps the import (fresh mailbox dir, same source)
+        for i in range(7, 10):
+            _write_emlx(inbox_dir, i, f"History email {i}", f"hist-{i}")
+        await async_run_source_sync("bf-job-3", str(source.id), mode="backfill", max_emails=2, analyze=False)
+        rows = (await db_session.execute(stmt)).scalars().all()
+        # Only the 2 newest files were fetched; both are new
+        assert len(rows) == 9
+
+
+@pytest.mark.asyncio
+@patch("jobs.tasks.is_job_cancelled", return_value=True)
+@patch("jobs.tasks.publish_ws_message")
+async def test_backfill_cancel_stops_before_ingesting(mock_publish, mock_cancel, db_session, tmp_path):
+    mail_dir = tmp_path / "CancelMail"
+    inbox_dir = mail_dir / "INBOX"
+    inbox_dir.mkdir(parents=True)
+    for i in range(4):
+        _write_emlx(inbox_dir, i, f"Cancel email {i}", f"cancel-{i}")
+
+    source = DataSourceConfig(
+        name="Cancel Import Test",
+        source_type="apple_mail",
+        config={"mail_dir": str(mail_dir), "batch_size": 2},
+        is_active=True
+    )
+    db_session.add(source)
+    await db_session.commit()
+    await db_session.refresh(source)
+
+    with patch("jobs.tasks.task_queue.enqueue") as mock_enqueue, \
+         patch("jobs.tasks.AsyncSessionLocal", return_value=MockSessionContext(db_session)):
+        await async_run_source_sync("bf-cancel", str(source.id), mode="backfill")
+
+        # Cancelled before the first batch was ingested
+        stmt = select(RawEmail).where(RawEmail.message_id.like("<cancel-%"))
+        assert (await db_session.execute(stmt)).scalars().all() == []
+        assert not mock_enqueue.called
+
+        # last_sync_at must NOT advance on a cancelled run
+        res = await db_session.execute(select(DataSourceConfig).where(DataSourceConfig.id == source.id))
+        assert res.scalar_one().last_sync_at is None
+
+        statuses = [call.args[1]["status"] for call in mock_publish.call_args_list]
+        assert "cancelled" in statuses
+
+
+@pytest.mark.asyncio
+async def test_gmail_fetch_since_paginates_past_500():
+    """Regression: fetch_since once stopped at 500 emails while still advancing
+    last_sync_at, silently losing everything beyond the cap."""
+    import base64 as b64
+
+    raw = (
+        b"From: Pager <p@biz.com>\n"
+        b"To: me@klarlens.com\n"
+        b"Subject: Paged email\n"
+        b"Date: Thu, 04 Jun 2026 12:30:00 +0200\n"
+        b"Message-ID: <paged-1>\n"
+        b"\n"
+        b"Body."
+    )
+    encoded = b64.urlsafe_b64encode(raw).decode()
+
+    pages = [
+        {"messages": [{"id": f"m{p}-{i}"} for i in range(200)],
+         "nextPageToken": f"tok{p+1}" if p < 2 else None}
+        for p in range(3)
+    ]
+    if pages[-1]["nextPageToken"] is None:
+        del pages[-1]["nextPageToken"]
+
+    class FakeExec:
+        def __init__(self, value):
+            self._value = value
+        def execute(self):
+            return self._value
+
+    class FakeMessages:
+        def list(self, userId, maxResults, q=None, pageToken=None):
+            idx = int(pageToken[3:]) if pageToken else 0
+            return FakeExec(pages[idx])
+        def get(self, userId, id, format):
+            return FakeExec({"raw": encoded})
+
+    class FakeUsers:
+        def messages(self):
+            return FakeMessages()
+
+    class FakeService:
+        def users(self):
+            return FakeUsers()
+
+    connector = GmailAPIConnector(token_info={})
+    connector.service = FakeService()
+
+    total = 0
+    batches = 0
+    async for batch in connector.fetch_since(since_date=datetime(2020, 1, 1), batch_size=200):
+        total += len(batch)
+        batches += 1
+
+    # All 600 messages across 3 pages are consumed — no 500 cap.
+    assert total == 600
+    assert batches == 3

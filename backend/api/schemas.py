@@ -156,6 +156,20 @@ class DataSourceConfigResponse(BaseModel):
     is_active: bool
     last_sync_at: Optional[datetime]
     created_at: datetime
+    # Raw-lake emails ingested but not yet run through the AI pipeline.
+    unprocessed_count: int = 0
 
     class Config:
         from_attributes = True
+
+
+class SyncTriggerRequest(BaseModel):
+    """Optional body for POST /sources/{id}/sync.
+
+    incremental (default): recent/new messages only, as before.
+    backfill: stream the full mailbox history in batches; max_emails caps the
+    import; analyze=False stores emails in the raw lake without AI processing.
+    """
+    mode: str = Field(default="incremental", pattern="^(incremental|backfill)$")
+    max_emails: Optional[int] = Field(default=None, ge=1)
+    analyze: bool = True

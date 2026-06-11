@@ -10,6 +10,7 @@ interface DataSource {
   is_active: boolean;
   last_sync_at: string | null;
   created_at: string;
+  unprocessed_count: number;
 }
 
 interface LogMessage {
@@ -35,9 +36,17 @@ export class SourceConfig extends LitElement {
   @state() private appleName = '';
   @state() private applePath = '';
 
+  // Optional "newest N emails" cap for the very first sync of a new source
+  @state() private initialSyncLimit = '';
+
+  // Import-history (backfill) modal state
+  @state() private backfillSource: DataSource | null = null;
+  @state() private backfillMax = '';
+  @state() private backfillAnalyze = true;
+
   // Job progress tracking
   @state() private activeJobId: string | null = null;
-  @state() private jobStatus = 'idle'; // idle, running, completed, failed
+  @state() private jobStatus = 'idle'; // idle, running, completed, failed, cancelled
   @state() private progress = 0;
   @state() private statusMsg = '';
   @state() private logs: LogMessage[] = [];
@@ -314,6 +323,85 @@ export class SourceConfig extends LitElement {
 
     .log-row.failed { color: var(--color-danger); }
     .log-row.completed { color: var(--color-success); }
+    .log-row.cancelled { color: var(--color-warning); }
+
+    /* Unprocessed-emails notice on a source card */
+    .unprocessed-note {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.75rem;
+      color: var(--color-warning);
+      margin-top: 0.5rem;
+    }
+
+    .btn-link {
+      background: none;
+      border: none;
+      color: var(--color-primary);
+      font-size: 0.75rem;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 0;
+      text-decoration: underline;
+      font-family: inherit;
+    }
+
+    /* Import-history modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      background: rgba(0, 0, 0, 0.6);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+    }
+
+    .modal {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-lg);
+      padding: 1.5rem;
+      width: 90%;
+      max-width: 460px;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .modal-warning {
+      background-color: rgba(245, 158, 11, 0.07);
+      border: 1px dashed var(--color-warning);
+      color: var(--color-warning);
+      padding: 0.75rem;
+      border-radius: var(--radius-md);
+      font-size: 0.8rem;
+      line-height: 1.45;
+    }
+
+    .checkbox-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.6rem;
+      font-size: 0.85rem;
+      color: var(--color-text-light);
+    }
+
+    .checkbox-row input[type='checkbox'] {
+      width: 16px;
+      height: 16px;
+      margin-top: 2px;
+      accent-color: var(--color-primary);
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.75rem;
+    }
 
     @media (max-width: 768px) {
       :host {
@@ -365,15 +453,54 @@ export class SourceConfig extends LitElement {
     }
   }
 
-  async syncSource(id: string) {
+  async syncSource(id: string, body?: { mode: string; max_emails: number | null; analyze: boolean }) {
     try {
-      const res = await fetch(`/api/v1/sources/${id}/sync`, { method: 'POST' });
+      const res = await fetch(`/api/v1/sources/${id}/sync`, {
+        method: 'POST',
+        ...(body
+          ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+          : {})
+      });
       if (res.ok) {
         const payload = await res.json();
         this.startSyncJobTracking(payload.job_id);
       }
     } catch (e) {
       console.error("Failed to trigger sync:", e);
+    }
+  }
+
+  private startBackfill() {
+    if (!this.backfillSource) return;
+    const max = parseInt(this.backfillMax, 10);
+    this.syncSource(this.backfillSource.id, {
+      mode: 'backfill',
+      max_emails: Number.isFinite(max) && max > 0 ? max : null,
+      analyze: this.backfillAnalyze
+    });
+    this.backfillSource = null;
+  }
+
+  async cancelActiveJob() {
+    if (!this.activeJobId) return;
+    try {
+      await fetch(`/api/v1/jobs/${this.activeJobId}/cancel`, { method: 'POST' });
+      this.statusMsg = 'Cancellation requested — finishing current batch...';
+    } catch (e) {
+      console.error("Failed to request job cancellation:", e);
+    }
+  }
+
+  async processUnprocessed(id: string) {
+    try {
+      const res = await fetch(`/api/v1/sources/${id}/process-unprocessed`, { method: 'POST' });
+      if (res.ok) {
+        const payload = await res.json();
+        this.statusMsg = `Enqueued ${payload.enqueued} emails for AI analysis.`;
+        this.fetchSources();
+      }
+    } catch (e) {
+      console.error("Failed to enqueue unprocessed emails:", e);
     }
   }
 
@@ -407,9 +534,9 @@ export class SourceConfig extends LitElement {
           status: data.status
         }];
 
-        if (this.jobStatus === 'completed' || this.jobStatus === 'failed') {
+        if (this.jobStatus === 'completed' || this.jobStatus === 'failed' || this.jobStatus === 'cancelled') {
           this.ws?.close();
-          this.fetchSources(); // Refresh last sync times
+          this.fetchSources(); // Refresh last sync times + unprocessed counts
         }
       } catch (e) {
         console.error("Error reading job status WS:", e);
@@ -448,7 +575,8 @@ export class SourceConfig extends LitElement {
         host: this.imapHost.trim(),
         port: Number(this.imapPort),
         username: this.imapUsername.trim(),
-        folder: (this.imapFolder || 'INBOX').trim()
+        folder: (this.imapFolder || 'INBOX').trim(),
+        ...this.initialSyncConfig()
       },
       credentials: {
         password: this.imapPassword
@@ -494,7 +622,8 @@ export class SourceConfig extends LitElement {
       name: this.appleName.trim(),
       source_type: 'apple_mail',
       config: {
-        mail_dir: this.applePath.trim()
+        mail_dir: this.applePath.trim(),
+        ...this.initialSyncConfig()
       }
     };
 
@@ -518,6 +647,12 @@ export class SourceConfig extends LitElement {
     }
   }
 
+  /** Optional config.limit from the "Initial sync size" field (backend defaults to 100). */
+  private initialSyncConfig(): Record<string, number> {
+    const limit = parseInt(this.initialSyncLimit, 10);
+    return Number.isFinite(limit) && limit > 0 ? { limit } : {};
+  }
+
   private resetIMAPForm() {
     this.imapName = '';
     this.imapHost = '';
@@ -525,11 +660,13 @@ export class SourceConfig extends LitElement {
     this.imapUsername = '';
     this.imapPassword = '';
     this.imapFolder = 'INBOX';
+    this.initialSyncLimit = '';
   }
 
   private resetAppleForm() {
     this.appleName = '';
     this.applePath = '';
+    this.initialSyncLimit = '';
   }
 
   connectGmail() {
@@ -611,6 +748,10 @@ export class SourceConfig extends LitElement {
                     <label>Folder Path</label>
                     <input type="text" aria-label="Folder Path" placeholder="INBOX" .value=${this.imapFolder} @input=${(e: InputEvent) => this.imapFolder = (e.target as HTMLInputElement).value}>
                   </div>
+                  <div class="form-group">
+                    <label>Initial Sync Size (newest emails, optional)</label>
+                    <input type="number" min="1" aria-label="Initial Sync Size" placeholder="100" .value=${this.initialSyncLimit} @input=${(e: InputEvent) => this.initialSyncLimit = (e.target as HTMLInputElement).value}>
+                  </div>
                   <button type="submit" class="btn btn-primary" style="margin-top: 0.5rem;">Save IMAP Source</button>
                 </form>
               ` 
@@ -627,6 +768,10 @@ export class SourceConfig extends LitElement {
                   <div class="form-group">
                     <label>Mail Directory Absolute Path</label>
                     <input type="text" placeholder="/home/user/Library/Mail/V10/..." .value=${this.applePath} @input=${(e: InputEvent) => this.applePath = (e.target as HTMLInputElement).value}>
+                  </div>
+                  <div class="form-group">
+                    <label>Initial Sync Size (newest emails, optional)</label>
+                    <input type="number" min="1" aria-label="Initial Sync Size" placeholder="100" .value=${this.initialSyncLimit} @input=${(e: InputEvent) => this.initialSyncLimit = (e.target as HTMLInputElement).value}>
                   </div>
                   <button type="submit" class="btn btn-primary" style="margin-top: 0.5rem;">Save Local Directory</button>
                 </form>
@@ -652,9 +797,22 @@ export class SourceConfig extends LitElement {
                       <div class="source-meta" style="margin-top: 0.5rem;">
                         Last Sync: ${src.last_sync_at ? new Date(src.last_sync_at).toLocaleString() : 'Never'}
                       </div>
+                      ${src.unprocessed_count > 0
+                        ? html`
+                            <div class="unprocessed-note">
+                              ${src.unprocessed_count} emails not yet analysed —
+                              <button class="btn-link" @click=${() => this.processUnprocessed(src.id)}>
+                                Process now
+                              </button>
+                            </div>
+                          `
+                        : ''}
                     </div>
                     <div class="source-actions">
                       <button class="btn btn-secondary" @click=${() => this.syncSource(src.id)}>Sync Now</button>
+                      <button class="btn btn-secondary" @click=${() => { this.backfillSource = src; this.backfillMax = ''; this.backfillAnalyze = true; }}>
+                        Import History…
+                      </button>
                       <button class="btn btn-danger" @click=${() => this.deleteSource(src.id)}>Delete</button>
                     </div>
                   </div>
@@ -668,8 +826,13 @@ export class SourceConfig extends LitElement {
               <div class="panel progress-section">
                 <div class="panel-title" style="display: flex; justify-content: space-between; align-items: center;">
                   <span>Active Sync Job Tracker</span>
-                  <span style="font-size: 0.8rem; color: var(--color-primary); text-transform: uppercase; font-weight: 600;">
-                    ${this.jobStatus}
+                  <span style="display: inline-flex; align-items: center; gap: 0.75rem;">
+                    ${this.jobStatus === 'running'
+                      ? html`<button class="btn btn-danger" @click=${this.cancelActiveJob}>Cancel</button>`
+                      : ''}
+                    <span style="font-size: 0.8rem; color: ${this.jobStatus === 'failed' ? 'var(--color-danger)' : this.jobStatus === 'cancelled' ? 'var(--color-warning)' : 'var(--color-primary)'}; text-transform: uppercase; font-weight: 600;">
+                      ${this.jobStatus}
+                    </span>
                   </span>
                 </div>
                 
@@ -689,9 +852,58 @@ export class SourceConfig extends LitElement {
                   `)}
                 </div>
               </div>
-            ` 
+            `
           : ''}
       </div>
+
+      <!-- Import-history (backfill) modal -->
+      ${this.backfillSource
+        ? html`
+            <div class="modal-backdrop" @click=${() => (this.backfillSource = null)}>
+              <div class="modal" role="dialog" aria-label="Import mailbox history" @click=${(e: Event) => e.stopPropagation()}>
+                <div class="panel-title">Import History — ${this.backfillSource.name}</div>
+
+                <div class="modal-warning">
+                  ⚠ This fetches the <strong>entire mailbox history</strong> in batches.
+                  Already-imported emails are skipped automatically. Large mailboxes can
+                  take a while; you can cancel at any time and keep what was imported.
+                </div>
+
+                <div class="form-group">
+                  <label>Max Emails (empty = all)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    aria-label="Max emails to import"
+                    placeholder="e.g. 1000"
+                    .value=${this.backfillMax}
+                    @input=${(e: InputEvent) => (this.backfillMax = (e.target as HTMLInputElement).value)}
+                  />
+                </div>
+
+                <label class="checkbox-row">
+                  <input
+                    type="checkbox"
+                    .checked=${this.backfillAnalyze}
+                    @change=${(e: Event) => (this.backfillAnalyze = (e.target as HTMLInputElement).checked)}
+                  />
+                  <span>
+                    Analyse with AI immediately
+                    <span class="subtitle" style="display: block;">
+                      In online LLM mode every imported email costs embedding/LLM API calls.
+                      Uncheck to import only — you can analyse later via "Process now".
+                    </span>
+                  </span>
+                </label>
+
+                <div class="modal-actions">
+                  <button class="btn btn-secondary" @click=${() => (this.backfillSource = null)}>Cancel</button>
+                  <button class="btn btn-primary" @click=${this.startBackfill}>Start Import</button>
+                </div>
+              </div>
+            </div>
+          `
+        : ''}
     `;
   }
 }

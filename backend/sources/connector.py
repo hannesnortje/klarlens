@@ -5,7 +5,7 @@ import os
 import glob
 import base64
 from datetime import datetime
-from typing import List, Dict, Any, Optional
+from typing import AsyncIterator, List, Dict, Any, Optional
 import mailparser
 from email_reply_parser import EmailReplyParser
 
@@ -36,8 +36,18 @@ class EmailConnector(abc.ABC):
         pass
 
     @abc.abstractmethod
-    async def fetch_since(self, since_date: datetime) -> List[CleanEmail]:
-        """Fetch all emails received since a specific timestamp."""
+    def fetch_since(
+        self, since_date: datetime, batch_size: int = 100
+    ) -> AsyncIterator[List[CleanEmail]]:
+        """Stream all emails received since a timestamp, in batches (no count cap)."""
+        pass
+
+    @abc.abstractmethod
+    def fetch_history(
+        self, batch_size: int = 100, max_emails: Optional[int] = None
+    ) -> AsyncIterator[List[CleanEmail]]:
+        """Stream the full mailbox history newest-first, in batches of batch_size,
+        stopping after max_emails when given."""
         pass
 
 
@@ -159,74 +169,77 @@ class IMAPConnector(EmailConnector):
             attachments=attachments
         )
 
+    def _search_ids(self, criteria: str) -> list:
+        """Run an IMAP search and return message ids newest-first."""
+        status, messages = self.imap.search(None, criteria)
+        if status != "OK" or not messages[0]:
+            return []
+        return list(reversed(messages[0].split()))
+
+    def _fetch_ids(self, msg_ids: list) -> List[CleanEmail]:
+        """Fetch and parse a list of IMAP message ids."""
+        clean_emails = []
+        for msg_id in msg_ids:
+            try:
+                res, msg_data = self.imap.fetch(msg_id, "(RFC822)")
+                if res != "OK":
+                    continue
+
+                for response_part in msg_data:
+                    if isinstance(response_part, tuple):
+                        raw_msg = response_part[1]
+                        clean_email = self._parse_message(raw_msg)
+                        clean_emails.append(clean_email)
+            except Exception as e:
+                print(f"Failed to fetch or parse message {msg_id}: {e}")
+        return clean_emails
+
     async def fetch_recent(self, limit: int = 100) -> List[CleanEmail]:
         if not self.imap:
             raise RuntimeError("IMAP connection not established. Call connect() first.")
 
         def _fetch():
-            # Search for all messages in the folder
-            status, messages = self.imap.search(None, "ALL")
-            if status != "OK" or not messages[0]:
-                return []
-                
-            # Get list of message IDs (most recent last)
-            msg_ids = messages[0].split()
-            recent_ids = msg_ids[-limit:]
-            
-            clean_emails = []
-            for msg_id in reversed(recent_ids):
-                try:
-                    res, msg_data = self.imap.fetch(msg_id, "(RFC822)")
-                    if res != "OK":
-                        continue
-                    
-                    for response_part in msg_data:
-                        if isinstance(response_part, tuple):
-                            raw_msg = response_part[1]
-                            clean_email = self._parse_message(raw_msg)
-                            clean_emails.append(clean_email)
-                except Exception as e:
-                    print(f"Failed to fetch or parse message {msg_id}: {e}")
-                    
-            return clean_emails
+            msg_ids = self._search_ids("ALL")
+            return self._fetch_ids(msg_ids[:limit])
 
         return await asyncio.to_thread(_fetch)
 
-    async def fetch_since(self, since_date: datetime) -> List[CleanEmail]:
+    async def fetch_since(
+        self, since_date: datetime, batch_size: int = 100
+    ) -> AsyncIterator[List[CleanEmail]]:
         if not self.imap:
             raise RuntimeError("IMAP connection not established. Call connect() first.")
 
         # Format date for IMAP search query (e.g. 04-Jun-2026)
         imap_date_str = since_date.strftime("%d-%b-%Y")
+        msg_ids = await asyncio.to_thread(self._search_ids, f"SINCE {imap_date_str}")
 
-        def _fetch():
-            status, messages = self.imap.search(None, f"SINCE {imap_date_str}")
-            if status != "OK" or not messages[0]:
-                return []
-                
-            msg_ids = messages[0].split()
-            clean_emails = []
-            
-            for msg_id in reversed(msg_ids):
-                try:
-                    res, msg_data = self.imap.fetch(msg_id, "(RFC822)")
-                    if res != "OK":
-                        continue
-                    
-                    for response_part in msg_data:
-                        if isinstance(response_part, tuple):
-                            raw_msg = response_part[1]
-                            clean_email = self._parse_message(raw_msg)
-                            
-                            # Filter results more precisely (IMAP SINCE is granularity of day, not timestamp)
-                            if clean_email.sent_at.replace(tzinfo=None) >= since_date.replace(tzinfo=None):
-                                clean_emails.append(clean_email)
-                except Exception as e:
-                    print(f"Failed to fetch or parse message {msg_id}: {e}")
-                    
-            return clean_emails
+        for i in range(0, len(msg_ids), batch_size):
+            chunk = msg_ids[i:i + batch_size]
+            batch = await asyncio.to_thread(self._fetch_ids, chunk)
+            # Filter precisely (IMAP SINCE has day granularity, not timestamp)
+            batch = [
+                ce for ce in batch
+                if ce.sent_at.replace(tzinfo=None) >= since_date.replace(tzinfo=None)
+            ]
+            if batch:
+                yield batch
 
-        return await asyncio.to_thread(_fetch)
+    async def fetch_history(
+        self, batch_size: int = 100, max_emails: Optional[int] = None
+    ) -> AsyncIterator[List[CleanEmail]]:
+        if not self.imap:
+            raise RuntimeError("IMAP connection not established. Call connect() first.")
+
+        msg_ids = await asyncio.to_thread(self._search_ids, "ALL")
+        if max_emails is not None:
+            msg_ids = msg_ids[:max_emails]
+
+        for i in range(0, len(msg_ids), batch_size):
+            chunk = msg_ids[i:i + batch_size]
+            batch = await asyncio.to_thread(self._fetch_ids, chunk)
+            if batch:
+                yield batch
 
 
 class GmailAPIConnector(EmailConnector):
@@ -264,63 +277,96 @@ class GmailAPIConnector(EmailConnector):
         dummy = IMAPConnector("", 993, "", "")
         return dummy._parse_message(raw_msg_bytes)
 
+    def _list_page(self, query: Optional[str], page_token: Optional[str], page_size: int) -> Dict[str, Any]:
+        """Fetch one page of message summaries from the Gmail list API."""
+        kwargs: Dict[str, Any] = {"userId": "me", "maxResults": min(page_size, 500)}
+        if query:
+            kwargs["q"] = query
+        if page_token:
+            kwargs["pageToken"] = page_token
+        return self.service.users().messages().list(**kwargs).execute()
+
+    def _fetch_summaries(self, summaries: List[Dict[str, Any]]) -> List[CleanEmail]:
+        """Download and parse the raw content for a list of message summaries."""
+        clean_emails = []
+        for msg_summary in summaries:
+            msg_id = msg_summary["id"]
+            try:
+                msg_detail = self.service.users().messages().get(userId="me", id=msg_id, format="raw").execute()
+                raw_content = base64.urlsafe_b64decode(msg_detail["raw"].encode("utf-8"))
+                clean_email = self._parse_message(raw_content)
+                clean_emails.append(clean_email)
+            except Exception as e:
+                print(f"Failed to fetch or parse Gmail message {msg_id}: {e}")
+        return clean_emails
+
     async def fetch_recent(self, limit: int = 100) -> List[CleanEmail]:
         if not self.service:
             raise RuntimeError("Gmail API connection not established. Call connect() first.")
 
         def _fetch():
-            results = self.service.users().messages().list(userId="me", maxResults=limit).execute()
-            messages = results.get("messages", [])
-            
-            clean_emails = []
-            for msg_summary in messages:
-                msg_id = msg_summary["id"]
-                try:
-                    msg_detail = self.service.users().messages().get(userId="me", id=msg_id, format="raw").execute()
-                    raw_content = base64.urlsafe_b64decode(msg_detail["raw"].encode("utf-8"))
-                    clean_email = self._parse_message(raw_content)
-                    clean_emails.append(clean_email)
-                except Exception as e:
-                    print(f"Failed to fetch or parse Gmail message {msg_id}: {e}")
-            return clean_emails
+            results = self._list_page(None, None, limit)
+            return self._fetch_summaries(results.get("messages", []))
 
         return await asyncio.to_thread(_fetch)
 
-    async def fetch_since(self, since_date: datetime) -> List[CleanEmail]:
+    async def fetch_since(
+        self, since_date: datetime, batch_size: int = 100
+    ) -> AsyncIterator[List[CleanEmail]]:
         if not self.service:
             raise RuntimeError("Gmail API connection not established. Call connect() first.")
 
         epoch_secs = int(since_date.timestamp())
         query = f"after:{epoch_secs}"
+        next_page_token = None
 
-        def _fetch():
-            clean_emails = []
-            next_page_token = None
-            
-            while True:
-                results = self.service.users().messages().list(
-                    userId="me", q=query, pageToken=next_page_token
-                ).execute()
-                messages = results.get("messages", [])
-                
-                for msg_summary in messages:
-                    msg_id = msg_summary["id"]
-                    try:
-                        msg_detail = self.service.users().messages().get(userId="me", id=msg_id, format="raw").execute()
-                        raw_content = base64.urlsafe_b64decode(msg_detail["raw"].encode("utf-8"))
-                        clean_email = self._parse_message(raw_content)
-                        if clean_email.sent_at.replace(tzinfo=None) >= since_date.replace(tzinfo=None):
-                            clean_emails.append(clean_email)
-                    except Exception as e:
-                        print(f"Failed to fetch/parse Gmail message {msg_id}: {e}")
-                        
-                next_page_token = results.get("nextPageToken")
-                if not next_page_token or len(clean_emails) >= 500:
+        # Paginate until exhausted — deliberately no count cap: a cap here once
+        # caused messages beyond it to be skipped forever (last_sync_at advanced
+        # past them).
+        while True:
+            results = await asyncio.to_thread(self._list_page, query, next_page_token, batch_size)
+            summaries = results.get("messages", [])
+            batch = await asyncio.to_thread(self._fetch_summaries, summaries)
+            batch = [
+                ce for ce in batch
+                if ce.sent_at.replace(tzinfo=None) >= since_date.replace(tzinfo=None)
+            ]
+            if batch:
+                yield batch
+
+            next_page_token = results.get("nextPageToken")
+            if not next_page_token:
+                break
+
+    async def fetch_history(
+        self, batch_size: int = 100, max_emails: Optional[int] = None
+    ) -> AsyncIterator[List[CleanEmail]]:
+        if not self.service:
+            raise RuntimeError("Gmail API connection not established. Call connect() first.")
+
+        next_page_token = None
+        fetched = 0
+
+        while True:
+            page_size = batch_size
+            if max_emails is not None:
+                page_size = min(page_size, max_emails - fetched)
+                if page_size <= 0:
                     break
-                    
-            return clean_emails
 
-        return await asyncio.to_thread(_fetch)
+            results = await asyncio.to_thread(self._list_page, None, next_page_token, page_size)
+            summaries = results.get("messages", [])
+            if not summaries:
+                break
+
+            fetched += len(summaries)
+            batch = await asyncio.to_thread(self._fetch_summaries, summaries)
+            if batch:
+                yield batch
+
+            next_page_token = results.get("nextPageToken")
+            if not next_page_token or (max_emails is not None and fetched >= max_emails):
+                break
 
 
 class AppleMailConnector(EmailConnector):
@@ -362,52 +408,70 @@ class AppleMailConnector(EmailConnector):
             print(f"Failed to read .emlx file {filepath}: {e}")
             return None
 
+    def _glob_files(self) -> List[str]:
+        """All .emlx files under mail_dir, newest first by mtime."""
+        search_pattern = os.path.join(self.mail_dir, "**", "*.emlx")
+        files = glob.glob(search_pattern, recursive=True)
+        files.sort(key=os.path.getmtime, reverse=True)
+        return files
+
+    def _parse_files(self, files: List[str]) -> List[CleanEmail]:
+        clean_emails = []
+        for filepath in files:
+            raw_bytes = self._read_emlx(filepath)
+            if raw_bytes:
+                try:
+                    clean_email = self._parse_message(raw_bytes)
+                    clean_emails.append(clean_email)
+                except Exception as e:
+                    print(f"Failed to parse email from {filepath}: {e}")
+        return clean_emails
+
     async def fetch_recent(self, limit: int = 100) -> List[CleanEmail]:
         if not self.is_connected:
             raise RuntimeError("AppleMail connection not established. Call connect() first.")
 
         def _fetch():
-            search_pattern = os.path.join(self.mail_dir, "**", "*.emlx")
-            files = glob.glob(search_pattern, recursive=True)
-            files.sort(key=os.path.getmtime, reverse=True)
-            recent_files = files[:limit]
-            
-            clean_emails = []
-            for filepath in recent_files:
-                raw_bytes = self._read_emlx(filepath)
-                if raw_bytes:
-                    try:
-                        clean_email = self._parse_message(raw_bytes)
-                        clean_emails.append(clean_email)
-                    except Exception as e:
-                        print(f"Failed to parse email from {filepath}: {e}")
-            return clean_emails
+            return self._parse_files(self._glob_files()[:limit])
 
         return await asyncio.to_thread(_fetch)
 
-    async def fetch_since(self, since_date: datetime) -> List[CleanEmail]:
+    async def fetch_since(
+        self, since_date: datetime, batch_size: int = 100
+    ) -> AsyncIterator[List[CleanEmail]]:
         if not self.is_connected:
             raise RuntimeError("AppleMail connection not established. Call connect() first.")
 
-        def _fetch():
-            search_pattern = os.path.join(self.mail_dir, "**", "*.emlx")
-            files = glob.glob(search_pattern, recursive=True)
-            
-            clean_emails = []
-            for filepath in files:
-                mtime = datetime.fromtimestamp(os.path.getmtime(filepath))
-                if mtime < since_date:
-                    continue
-                    
-                raw_bytes = self._read_emlx(filepath)
-                if raw_bytes:
-                    try:
-                        clean_email = self._parse_message(raw_bytes)
-                        if clean_email.sent_at.replace(tzinfo=None) >= since_date.replace(tzinfo=None):
-                            clean_emails.append(clean_email)
-                    except Exception as e:
-                        print(f"Failed to parse email from {filepath}: {e}")
-            clean_emails.sort(key=lambda x: x.sent_at, reverse=True)
-            return clean_emails
+        def _candidates():
+            return [
+                f for f in self._glob_files()
+                if datetime.fromtimestamp(os.path.getmtime(f)) >= since_date
+            ]
 
-        return await asyncio.to_thread(_fetch)
+        files = await asyncio.to_thread(_candidates)
+
+        for i in range(0, len(files), batch_size):
+            chunk = files[i:i + batch_size]
+            batch = await asyncio.to_thread(self._parse_files, chunk)
+            batch = [
+                ce for ce in batch
+                if ce.sent_at.replace(tzinfo=None) >= since_date.replace(tzinfo=None)
+            ]
+            if batch:
+                yield batch
+
+    async def fetch_history(
+        self, batch_size: int = 100, max_emails: Optional[int] = None
+    ) -> AsyncIterator[List[CleanEmail]]:
+        if not self.is_connected:
+            raise RuntimeError("AppleMail connection not established. Call connect() first.")
+
+        files = await asyncio.to_thread(self._glob_files)
+        if max_emails is not None:
+            files = files[:max_emails]
+
+        for i in range(0, len(files), batch_size):
+            chunk = files[i:i + batch_size]
+            batch = await asyncio.to_thread(self._parse_files, chunk)
+            if batch:
+                yield batch

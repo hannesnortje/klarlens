@@ -2,18 +2,20 @@ from fastapi import APIRouter, Query, BackgroundTasks, status
 from pydantic import BaseModel, Field
 from typing import Optional
 import uuid
-import os
 from rq import Queue
 from redis import Redis
 
+from config import settings
 from jobs.tasks import ingest_emails_task
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 
 # Redis Connection for task enqueuing
-redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-redis_conn = Redis.from_url(redis_url)
+redis_conn = Redis.from_url(settings.redis_url)
 task_queue = Queue("backlog", connection=redis_conn)
+
+# How long a cancel request stays valid; matches the longest job timeout.
+CANCEL_FLAG_TTL_SECONDS = 2 * 60 * 60
 
 class IngestJobRequest(BaseModel):
     limit: int = Field(default=50, ge=1, le=500)
@@ -54,3 +56,14 @@ async def trigger_ingest_job(payload: IngestJobRequest):
         status="enqueued",
         is_simulation=is_simulation
     )
+
+
+@router.post("/{job_id}/cancel", status_code=status.HTTP_202_ACCEPTED)
+async def cancel_job(job_id: str):
+    """Request cancellation of a running sync/backfill job.
+
+    Sets a Redis flag that the batch loop in jobs.tasks checks between batches;
+    the job stops cleanly, keeping already-ingested batches.
+    """
+    redis_conn.setex(f"job_cancel_{job_id}", CANCEL_FLAG_TTL_SECONDS, 1)
+    return {"job_id": job_id, "status": "cancel_requested"}
