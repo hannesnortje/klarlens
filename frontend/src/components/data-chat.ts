@@ -186,6 +186,7 @@ export class DataChat extends LitElement {
       border-radius: var(--radius-sm);
       font-family: inherit;
       font-size: 0.85rem;
+      min-width: 0;
     }
 
     input:focus {
@@ -376,6 +377,12 @@ export class DataChat extends LitElement {
     tr:hover td {
       background-color: rgba(99, 102, 241, 0.05);
       color: var(--color-text-light);
+    }
+
+    @media (max-width: 768px) {
+      .msg-bubble {
+        max-width: 95%;
+      }
     }
   `;
 

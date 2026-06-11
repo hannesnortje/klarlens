@@ -26,7 +26,7 @@ export class ChartBar extends LitElement {
 
     .bar-row {
       display: grid;
-      grid-template-columns: 120px 1fr 40px;
+      grid-template-columns: minmax(80px, 120px) 1fr auto;
       align-items: center;
       gap: 0.75rem;
       font-size: 0.8rem;

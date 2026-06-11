@@ -355,6 +355,7 @@ export class EmailList extends LitElement {
         padding: 1rem;
         height: auto;
         overflow-y: auto;
+        overflow-x: hidden;
       }
       .main-layout {
         flex-direction: column;

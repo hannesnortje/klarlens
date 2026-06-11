@@ -472,6 +472,7 @@ export class CRMDeals extends LitElement {
         padding: 1rem;
         height: auto;
         overflow-y: auto;
+        overflow-x: hidden;
       }
       .metrics-grid {
         grid-template-columns: repeat(2, 1fr);

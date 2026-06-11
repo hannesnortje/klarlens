@@ -41,7 +41,7 @@ export class OpportunityMetrics extends LitElement {
     /* KPI Summary Cards Grid */
     .kpi-container {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       gap: 1.25rem;
     }
 
@@ -54,6 +54,7 @@ export class OpportunityMetrics extends LitElement {
       flex-direction: column;
       gap: 0.35rem;
       position: relative;
+      min-width: 0;
     }
 
     .kpi-card::after {
@@ -114,6 +115,7 @@ export class OpportunityMetrics extends LitElement {
       flex-direction: column;
       gap: 1rem;
       min-height: 240px;
+      min-width: 0;
     }
 
     .chart-header {
@@ -144,7 +146,7 @@ export class OpportunityMetrics extends LitElement {
       background: none;
       border: none;
       color: var(--color-text-muted);
-      padding: 0.25rem 0.5rem;
+      padding: 0.5rem 0.75rem;
       border-radius: 4px;
       font-size: 0.65rem;
       font-weight: 600;
@@ -163,6 +165,16 @@ export class OpportunityMetrics extends LitElement {
       display: flex;
       align-items: center;
       justify-content: center;
+    }
+
+    @media (max-width: 768px) {
+      .charts-container {
+        grid-template-columns: 1fr;
+      }
+      .chart-header {
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
     }
   `;
 

@@ -42,7 +42,8 @@ export class KlarlensApp extends LitElement {
 
     :host {
       display: grid;
-      grid-template-columns: 240px 1fr;
+      /* minmax(0, 1fr): keep deep children's min-content from widening the column */
+      grid-template-columns: 240px minmax(0, 1fr);
       width: 100vw;
       height: 100vh;
       background-color: var(--bg-app);
@@ -213,6 +214,7 @@ export class KlarlensApp extends LitElement {
       display: flex;
       flex-direction: column;
       height: 100%;
+      min-width: 0;
       overflow: hidden;
       position: relative;
     }
@@ -265,7 +267,7 @@ export class KlarlensApp extends LitElement {
 
     @media (max-width: 768px) {
       :host {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
         grid-template-rows: auto 1fr;
         height: 100vh;
       }
@@ -278,6 +280,15 @@ export class KlarlensApp extends LitElement {
         border-bottom: 1px solid var(--border-color);
         gap: 1rem;
         align-items: center;
+      }
+      /* The anonymous wrapper around logo + nav: lay it out as a shrinkable row
+         so the nav can scroll inside it instead of overflowing the viewport */
+      aside > div:first-of-type {
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+        flex: 1;
+        min-width: 0;
       }
       .logo-container {
         margin-bottom: 0;
@@ -294,12 +305,14 @@ export class KlarlensApp extends LitElement {
         padding-bottom: 0;
         width: auto;
         flex-grow: 1;
-        justify-content: flex-end;
+        margin-left: auto;
       }
       .nav-item {
-        padding: 0.4rem 0.65rem;
+        width: auto;
+        padding: 0.6rem 0.75rem;
         font-size: 0.8rem;
         gap: 0.4rem;
+        flex-shrink: 0;
       }
       .nav-item svg {
         width: 16px;
