@@ -144,13 +144,17 @@ async def trigger_source_sync(
 @router.post("/{source_id}/process-unprocessed", status_code=status.HTTP_202_ACCEPTED, dependencies=auth_required)
 async def process_unprocessed(source_id: UUID, db: AsyncSession = Depends(get_db)):
     """Enqueue AI pipeline processing for this source's raw-lake emails that were
-    imported without analysis (e.g. a backfill with analyze=false)."""
+    imported without analysis (e.g. a backfill with analyze=false).
+
+    Runs as a tracked, cancellable batch: progress streams to /ws/jobs/{job_id},
+    and POST /jobs/{job_id}/cancel makes the remaining queued tasks no-ops."""
     stmt = select(DataSourceConfig).where(DataSourceConfig.id == source_id)
     res = await db.execute(stmt)
     if not res.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="Data source config not found")
 
-    from jobs.tasks import process_email_task
+    from jobs.tasks import process_email_task, BATCH_KEY_TTL_SECONDS
+    from api.websocket import publish_ws_message
 
     ids_stmt = select(RawEmail.id).where(
         RawEmail.source_id == str(source_id),
@@ -158,10 +162,20 @@ async def process_unprocessed(source_id: UUID, db: AsyncSession = Depends(get_db
     )
     raw_ids = (await db.execute(ids_stmt)).scalars().all()
 
-    for raw_id in raw_ids:
-        task_queue.enqueue(process_email_task, str(raw_id))
+    job_id = str(uuid.uuid4())
+    if raw_ids:
+        # Register the batch total so the workers' shared counters can report
+        # progress and publish the final completed/cancelled status.
+        redis_conn.setex(f"job_total_{job_id}", BATCH_KEY_TTL_SECONDS, len(raw_ids))
+        for raw_id in raw_ids:
+            task_queue.enqueue(process_email_task, str(raw_id), job_id)
+        publish_ws_message(f"job_{job_id}", {
+            "status": "started",
+            "progress": 0,
+            "message": f"Queued {len(raw_ids)} emails for AI analysis..."
+        })
 
-    return {"enqueued": len(raw_ids)}
+    return {"enqueued": len(raw_ids), "job_id": job_id}
 
 
 # --- Google OAuth Flow (PKCE-enabled) ---

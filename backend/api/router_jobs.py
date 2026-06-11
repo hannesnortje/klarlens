@@ -60,10 +60,44 @@ async def trigger_ingest_job(payload: IngestJobRequest):
 
 @router.post("/{job_id}/cancel", status_code=status.HTTP_202_ACCEPTED)
 async def cancel_job(job_id: str):
-    """Request cancellation of a running sync/backfill job.
+    """Request cancellation of a running sync/backfill/analysis job.
 
-    Sets a Redis flag that the batch loop in jobs.tasks checks between batches;
-    the job stops cleanly, keeping already-ingested batches.
+    Sets a Redis flag that the fetch batch loop and per-email analysis tasks
+    check, then sweeps still-queued analysis tasks belonging to this job out of
+    the queue entirely — a worker takes seconds of import overhead even to
+    no-op a task, so leaving thousands queued would stall the worker for hours.
     """
+    from rq.job import Job
+
     redis_conn.setex(f"job_cancel_{job_id}", CANCEL_FLAG_TTL_SECONDS, 1)
-    return {"job_id": job_id, "status": "cancel_requested"}
+
+    # Best-effort dequeue of this job's queued tasks (in-flight ones finish and
+    # are counted by the worker; queued ones are removed here).
+    dequeued = 0
+    for rq_job_id in task_queue.get_job_ids():
+        try:
+            rq_job = Job.fetch(rq_job_id, connection=redis_conn)
+            if job_id in (rq_job.args or ()):
+                rq_job.cancel()
+                dequeued += 1
+        except Exception:
+            continue
+
+    # Tracked analysis batches count toward a registered total; removing queued
+    # tasks means the workers alone can no longer reach it, so settle the
+    # accounting (and the final WS status) here.
+    total_key = f"job_total_{job_id}"
+    if dequeued and redis_conn.exists(total_key):
+        from api.websocket import publish_ws_message
+
+        new_total = redis_conn.decrby(total_key, dequeued)
+        done = int(redis_conn.get(f"job_done_{job_id}") or 0)
+        skipped = int(redis_conn.get(f"job_skipped_{job_id}") or 0)
+        if done >= new_total:
+            publish_ws_message(f"job_{job_id}", {
+                "status": "cancelled",
+                "progress": 100,
+                "message": f"Analysis cancelled: {done - skipped} emails analysed, {skipped + dequeued} skipped."
+            })
+
+    return {"job_id": job_id, "status": "cancel_requested", "dequeued": dequeued}

@@ -352,6 +352,78 @@ async def test_backfill_cancel_stops_before_ingesting(mock_publish, mock_cancel,
 
 
 @pytest.mark.asyncio
+async def test_process_unprocessed_is_tracked_batch(async_client, db_session):
+    from jobs.tasks import redis_conn
+
+    source = DataSourceConfig(
+        name="Process Batch Test",
+        source_type="apple_mail",
+        config={"mail_dir": "/tmp/none"},
+        is_active=True
+    )
+    db_session.add(source)
+    await db_session.commit()
+    await db_session.refresh(source)
+
+    raw_ids = []
+    for i in range(3):
+        raw = RawEmail(
+            id=uuid.uuid4(),
+            source_id=str(source.id),
+            message_id=f"<proc-batch-{i}-{source.id}>",
+            received_at=datetime.utcnow(),
+            payload={"subject": f"P{i}", "sender": "s@b.com", "body": "x",
+                     "recipients": [], "sent_at": datetime.utcnow().isoformat(),
+                     "thread_id": "t", "message_id": f"<proc-batch-{i}-{source.id}>"},
+            status="unprocessed"
+        )
+        db_session.add(raw)
+        raw_ids.append(raw.id)
+    await db_session.commit()
+
+    with patch("api.router_sources.task_queue.enqueue") as mock_enqueue, \
+         patch("api.router_sources.publish_ws_message", create=True):
+        response = await async_client.post(f"/api/v1/sources/{source.id}/process-unprocessed")
+        assert response.status_code == 202
+        data = response.json()
+        assert data["enqueued"] == 3
+        job_id = data["job_id"]
+
+        # Each task is tagged with the batch job id (the cancel handle)
+        assert mock_enqueue.call_count == 3
+        for call in mock_enqueue.call_args_list:
+            assert call.args[2] == job_id
+        # And the batch total is registered for worker-side progress counters
+        assert int(redis_conn.get(f"job_total_{job_id}")) == 3
+        redis_conn.delete(f"job_total_{job_id}")
+
+
+def test_process_email_task_skips_when_batch_cancelled():
+    from jobs.tasks import process_email_task, redis_conn
+
+    job_id = f"test-cancel-batch-{uuid.uuid4()}"
+    redis_conn.setex(f"job_total_{job_id}", 60, 2)
+    redis_conn.setex(f"job_cancel_{job_id}", 60, 1)
+
+    try:
+        with patch("jobs.tasks.async_process_email") as mock_process, \
+             patch("jobs.tasks.publish_ws_message") as mock_publish:
+            process_email_task(str(uuid.uuid4()), job_id)
+            process_email_task(str(uuid.uuid4()), job_id)
+
+            # Pipeline never ran; emails stay 'unprocessed' for a later retry
+            assert not mock_process.called
+
+            # The task completing the batch publishes the cancelled summary
+            final = mock_publish.call_args_list[-1].args[1]
+            assert final["status"] == "cancelled"
+            assert "2 skipped" in final["message"]
+    finally:
+        for key in ("job_total", "job_cancel", "job_done", "job_skipped"):
+            redis_conn.delete(f"{key}_{job_id}")
+
+
+@pytest.mark.asyncio
 async def test_gmail_fetch_since_paginates_past_500():
     """Regression: fetch_since once stopped at 500 emails while still advancing
     last_sync_at, silently losing everything beyond the cap."""

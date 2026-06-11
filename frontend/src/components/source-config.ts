@@ -496,7 +496,10 @@ export class SourceConfig extends LitElement {
       const res = await fetch(`/api/v1/sources/${id}/process-unprocessed`, { method: 'POST' });
       if (res.ok) {
         const payload = await res.json();
-        this.statusMsg = `Enqueued ${payload.enqueued} emails for AI analysis.`;
+        if (payload.enqueued > 0) {
+          // Analysis runs as a tracked, cancellable batch job like a sync.
+          this.startSyncJobTracking(payload.job_id);
+        }
         this.fetchSources();
       }
     } catch (e) {

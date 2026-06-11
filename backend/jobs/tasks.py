@@ -43,16 +43,76 @@ async def async_process_email(raw_email_id: uuid.UUID):
                 })
 
 
-def process_email_task(raw_email_id_str: str):
+BATCH_KEY_TTL_SECONDS = 2 * 60 * 60
+
+
+def _track_batch_progress(batch_job_id: str, skipped: bool = False):
+    """Progress/completion accounting for a tracked analysis batch.
+
+    Only active when the enqueuer registered a total under job_total_{id}
+    (sync-run enqueues don't, so they stay silent here). Counters are atomic
+    Redis INCRs, so this works across multiple workers; whichever task brings
+    done up to total publishes the final status.
+    """
+    total = redis_conn.get(f"job_total_{batch_job_id}")
+    if total is None:
+        return
+    total = int(total)
+
+    if skipped:
+        redis_conn.incr(f"job_skipped_{batch_job_id}")
+        redis_conn.expire(f"job_skipped_{batch_job_id}", BATCH_KEY_TTL_SECONDS)
+    done = redis_conn.incr(f"job_done_{batch_job_id}")
+    redis_conn.expire(f"job_done_{batch_job_id}", BATCH_KEY_TTL_SECONDS)
+
+    if done < total:
+        # Throttle progress messages to ~100 over the whole batch.
+        step = max(1, total // 100)
+        if not skipped and done % step == 0:
+            publish_ws_message(f"job_{batch_job_id}", {
+                "status": "running",
+                "progress": min(99, int(done / total * 100)),
+                "message": f"Analysed {done} of {total} emails..."
+            })
+        return
+
+    skipped_n = int(redis_conn.get(f"job_skipped_{batch_job_id}") or 0)
+    if skipped_n:
+        publish_ws_message(f"job_{batch_job_id}", {
+            "status": "cancelled",
+            "progress": 100,
+            "message": f"Analysis cancelled: {total - skipped_n} emails analysed, {skipped_n} skipped."
+        })
+    else:
+        publish_ws_message(f"job_{batch_job_id}", {
+            "status": "completed",
+            "progress": 100,
+            "message": f"Analysis complete: {total} emails analysed."
+        })
+
+
+def process_email_task(raw_email_id_str: str, batch_job_id: str | None = None):
     """
     RQ Task: Run the triage pipeline on a raw email.
+
+    batch_job_id ties the task to a cancellable batch: if that job's cancel
+    flag is set, the task no-ops (the email stays 'unprocessed' for a later
+    'Process now'), and tracked batches publish aggregate WS progress.
     """
+    if batch_job_id and is_job_cancelled(batch_job_id):
+        logger.info("Skipping raw_email %s: batch %s cancelled", raw_email_id_str, batch_job_id)
+        _track_batch_progress(batch_job_id, skipped=True)
+        return
+
     raw_email_id = uuid.UUID(raw_email_id_str)
     try:
         asyncio.run(async_process_email(raw_email_id))
     except Exception:
         logger.exception("process_email_task failed for raw_email_id=%s", raw_email_id_str)
         raise
+    finally:
+        if batch_job_id:
+            _track_batch_progress(batch_job_id)
 
 
 async def async_ingest_emails(
@@ -444,8 +504,10 @@ async def async_run_source_sync(
             total_dupes += len(batch) - len(new_ids)
 
             if analyze:
+                # Tag with this job's id: cancelling the sync also no-ops any
+                # analysis tasks still waiting in the queue.
                 for raw_id in new_ids:
-                    task_queue.enqueue(process_email_task, str(raw_id))
+                    task_queue.enqueue(process_email_task, str(raw_id), job_id)
 
             # Total is unknown for most sources; with max_emails we can show a
             # real ratio, otherwise creep toward 90% and jump to 100 at the end.
