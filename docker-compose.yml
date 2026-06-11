@@ -72,7 +72,7 @@ services:
     restart: always
     command: uvicorn main:app --host 0.0.0.0 --port 8000
     ports:
-      - "8080:8000"
+      - "9080:8000"
     environment:
       - DATABASE_URL=postgresql+asyncpg://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@db:5432/${DB_NAME:-klarlens}
       - REDIS_URL=redis://redis:6379/0

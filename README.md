@@ -52,14 +52,14 @@ Then open the dashboard and sign in with `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
 
 | Service        | URL                                | Notes                                  |
 |----------------|------------------------------------|----------------------------------------|
-| Backend API    | http://localhost:8080              | OpenAPI docs at `/docs`, health `/health` |
-| Frontend (dev) | http://localhost:5173              | `cd frontend && npm run dev`           |
+| Backend API    | http://localhost:9080              | OpenAPI docs at `/docs`, health `/health` |
+| Frontend (dev) | http://localhost:6173              | `cd frontend && npm run dev`           |
 | Postgres       | localhost:54320                    | user/db from `.env` (`postgres`/`klarlens`) |
 | Redis          | localhost:63790                    | task queue + WS pub/sub                |
 | MinIO          | localhost:9030 (API) / 9031 (console) | object storage                      |
 | Ollama         | localhost:11434                    | local LLM (optional)                   |
 
-> The frontend dev server proxies `/api` and `/ws` to `http://localhost:8080`.
+> The frontend dev server proxies `/api` and `/ws` to `http://localhost:9080`.
 
 ---
 
@@ -79,7 +79,7 @@ python -m spacy download en_core_web_sm && python -m spacy download de_core_news
 export DATABASE_URL="postgresql+asyncpg://postgres:postgres@localhost:54320/klarlens"
 export REDIS_URL="redis://localhost:63790/0"
 python -m lake.init_db          # create schema + seed admin/rubric
-uvicorn main:app --reload --port 8080
+uvicorn main:app --reload --port 9080
 # In another shell: the worker
 python worker.py
 

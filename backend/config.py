@@ -39,9 +39,9 @@ class Settings(BaseSettings):
     # --- HTTP / CORS ---
     # Accepts a comma-separated string (env) or a list.
     cors_origins: List[str] = [
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:8080",
+        "http://localhost:6173",
+        "http://127.0.0.1:6173",
+        "http://localhost:9080",
     ]
 
     # --- Cryptography (PII mappings + credentials at rest) ---
@@ -65,8 +65,8 @@ class Settings(BaseSettings):
     # --- Google OAuth ---
     google_client_id: str = ""
     google_client_secret: str = ""
-    google_redirect_uri: str = "http://localhost:8080/api/v1/sources/oauth/google/callback"
-    frontend_url: str = "http://localhost:5173"
+    google_redirect_uri: str = "http://localhost:9080/api/v1/sources/oauth/google/callback"
+    frontend_url: str = "http://localhost:6173"
 
     @field_validator("cors_origins", mode="before")
     @classmethod

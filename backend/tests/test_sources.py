@@ -79,7 +79,7 @@ async def test_google_oauth_callback_mock(async_client, db_session):
     response = await async_client.get(callback_url, follow_redirects=False)
     assert response.status_code == 307
     # Redirects back to frontend
-    assert "http://localhost:5173" in response.headers["location"]
+    assert "http://localhost:6173" in response.headers["location"]
     assert "sync=success" in response.headers["location"]
 
     # Verify a new gmail_api data source was inserted into the database
