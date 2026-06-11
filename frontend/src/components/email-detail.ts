@@ -343,16 +343,17 @@ export class EmailDetail extends LitElement {
 
     return html`
       <header>
-        <button class="btn-close" @click=${this.closeDetail}>
-          <svg viewBox="0 0 24 24">
+        <button class="btn-close" title="Close email detail" aria-label="Close email detail" @click=${this.closeDetail}>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>
           </svg>
         </button>
-        
+
         <div class="header-actions">
-          <button 
-            class="btn-review ${this.email.reviewed ? 'reviewed' : ''}" 
+          <button
+            class="btn-review ${this.email.reviewed ? 'reviewed' : ''}"
+            title="Toggle whether this opportunity counts as handled — reviewed emails move to the Reviewed Archive"
             @click=${this.toggleReviewed}
           >
             ${this.email.reviewed ? 'Reopen Opportunity' : 'Mark as Reviewed'}

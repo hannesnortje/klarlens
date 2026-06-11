@@ -646,7 +646,7 @@ export class DataChat extends LitElement {
           @input=${(e: any) => this.inputValue = e.target.value}
           ?disabled=${this.isGenerating}
         />
-        <button type="submit" class="btn-send" ?disabled=${this.isGenerating || !this.inputValue.trim()}>
+        <button type="submit" class="btn-send" title="Ask the AI assistant — it answers from your triaged emails and cites its sources" ?disabled=${this.isGenerating || !this.inputValue.trim()}>
           Send
         </button>
       </form>

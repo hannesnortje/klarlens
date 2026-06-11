@@ -257,20 +257,23 @@ export class OpportunityMetrics extends LitElement {
           <div class="chart-header">
             <span class="chart-title">Opportunity Ingestion Trend</span>
             <div class="period-controls">
-              <button 
-                class="period-btn ${this.trendPeriod === 'day' ? 'active' : ''}" 
+              <button
+                class="period-btn ${this.trendPeriod === 'day' ? 'active' : ''}"
+                title="Group the ingestion trend by day"
                 @click=${() => this.setTrendPeriod('day')}
               >
                 Day
               </button>
-              <button 
-                class="period-btn ${this.trendPeriod === 'week' ? 'active' : ''}" 
+              <button
+                class="period-btn ${this.trendPeriod === 'week' ? 'active' : ''}"
+                title="Group the ingestion trend by week"
                 @click=${() => this.setTrendPeriod('week')}
               >
                 Week
               </button>
-              <button 
-                class="period-btn ${this.trendPeriod === 'month' ? 'active' : ''}" 
+              <button
+                class="period-btn ${this.trendPeriod === 'month' ? 'active' : ''}"
+                title="Group the ingestion trend by month"
                 @click=${() => this.setTrendPeriod('month')}
               >
                 Month

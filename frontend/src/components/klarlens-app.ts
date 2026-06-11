@@ -507,7 +507,7 @@ export class KlarlensApp extends LitElement {
             <span class="status-indicator online"></span>
             <span>PII Scrubbing: Active</span>
           </div>
-          <button class="logout-btn" @click=${this.handleLogout} aria-label="Sign out">
+          <button class="logout-btn" title="Sign out of the dashboard" @click=${this.handleLogout} aria-label="Sign out">
             <svg viewBox="0 0 24 24">
               <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
               <polyline points="16 17 21 12 16 7"></polyline>
@@ -551,6 +551,7 @@ export class KlarlensApp extends LitElement {
                   <span>✨ New Opportunity Detected</span>
                   <button
                     class="toast-close"
+                    title="Dismiss notification"
                     aria-label="Dismiss notification"
                     @click=${() => (this.notification = null)}
                   >&times;</button>

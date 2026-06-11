@@ -707,7 +707,7 @@ export class SourceConfig extends LitElement {
           ${this.selectedType === 'gmail_api' 
             ? html`
                 <div class="form-group" style="align-items: center; justify-content: center; padding: 1.5rem 0;">
-                  <button class="btn btn-google" @click=${this.connectGmail}>
+                  <button class="btn btn-google" title="Connect a Gmail account via Google OAuth — read-only inbox access" @click=${this.connectGmail}>
                     <svg viewBox="0 0 48 48">
                       <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
                       <path fill="#4285F4" d="M46.5 24c0-1.55-.15-3.24-.47-4.75H24v9.03h12.75c-.53 2.87-2.13 5.31-4.5 6.9l6.98 5.41C43.33 36.56 46.5 30.84 46.5 24z"></path>
@@ -755,7 +755,7 @@ export class SourceConfig extends LitElement {
                     <label>Initial Sync Size (newest emails, optional)</label>
                     <input type="number" min="1" aria-label="Initial Sync Size" placeholder="100" .value=${this.initialSyncLimit} @input=${(e: InputEvent) => this.initialSyncLimit = (e.target as HTMLInputElement).value}>
                   </div>
-                  <button type="submit" class="btn btn-primary" style="margin-top: 0.5rem;">Save IMAP Source</button>
+                  <button type="submit" class="btn btn-primary" style="margin-top: 0.5rem;" title="Save this mailbox connection — the password is encrypted at rest">Save IMAP Source</button>
                 </form>
               ` 
             : ''}
@@ -776,7 +776,7 @@ export class SourceConfig extends LitElement {
                     <label>Initial Sync Size (newest emails, optional)</label>
                     <input type="number" min="1" aria-label="Initial Sync Size" placeholder="100" .value=${this.initialSyncLimit} @input=${(e: InputEvent) => this.initialSyncLimit = (e.target as HTMLInputElement).value}>
                   </div>
-                  <button type="submit" class="btn btn-primary" style="margin-top: 0.5rem;">Save Local Directory</button>
+                  <button type="submit" class="btn btn-primary" style="margin-top: 0.5rem;" title="Save this local Apple Mail directory as an ingestion source">Save Local Directory</button>
                 </form>
               ` 
             : ''}
@@ -804,7 +804,7 @@ export class SourceConfig extends LitElement {
                         ? html`
                             <div class="unprocessed-note">
                               ${src.unprocessed_count} emails not yet analysed —
-                              <button class="btn-link" @click=${() => this.processUnprocessed(src.id)}>
+                              <button class="btn-link" title="Run the AI pipeline on these imported emails as a tracked, cancellable batch job" @click=${() => this.processUnprocessed(src.id)}>
                                 Process now
                               </button>
                             </div>
@@ -812,11 +812,11 @@ export class SourceConfig extends LitElement {
                         : ''}
                     </div>
                     <div class="source-actions">
-                      <button class="btn btn-secondary" @click=${() => this.syncSource(src.id)}>Sync Now</button>
-                      <button class="btn btn-secondary" @click=${() => { this.backfillSource = src; this.backfillMax = ''; this.backfillAnalyze = true; }}>
+                      <button class="btn btn-secondary" title="Fetch new messages since the last sync (a first-ever sync fetches the newest ${src.config?.limit ?? 100})" @click=${() => this.syncSource(src.id)}>Sync Now</button>
+                      <button class="btn btn-secondary" title="Import the entire mailbox history in batches — already-imported emails are skipped, AI analysis is optional" @click=${() => { this.backfillSource = src; this.backfillMax = ''; this.backfillAnalyze = true; }}>
                         Import History…
                       </button>
-                      <button class="btn btn-danger" @click=${() => this.deleteSource(src.id)}>Delete</button>
+                      <button class="btn btn-danger" title="Remove this source and its stored credentials (already-ingested emails are kept)" @click=${() => this.deleteSource(src.id)}>Delete</button>
                     </div>
                   </div>
                 `)}
@@ -831,7 +831,7 @@ export class SourceConfig extends LitElement {
                   <span>Active Sync Job Tracker</span>
                   <span style="display: inline-flex; align-items: center; gap: 0.75rem;">
                     ${this.jobStatus === 'running'
-                      ? html`<button class="btn btn-danger" @click=${this.cancelActiveJob}>Cancel</button>`
+                      ? html`<button class="btn btn-danger" title="Stop this job — everything already ingested or analysed is kept" @click=${this.cancelActiveJob}>Cancel</button>`
                       : ''}
                     <span style="font-size: 0.8rem; color: ${this.jobStatus === 'failed' ? 'var(--color-danger)' : this.jobStatus === 'cancelled' ? 'var(--color-warning)' : 'var(--color-primary)'}; text-transform: uppercase; font-weight: 600;">
                       ${this.jobStatus}
@@ -900,8 +900,8 @@ export class SourceConfig extends LitElement {
                 </label>
 
                 <div class="modal-actions">
-                  <button class="btn btn-secondary" @click=${() => (this.backfillSource = null)}>Cancel</button>
-                  <button class="btn btn-primary" @click=${this.startBackfill}>Start Import</button>
+                  <button class="btn btn-secondary" title="Close without importing anything" @click=${() => (this.backfillSource = null)}>Cancel</button>
+                  <button class="btn btn-primary" title="Start the batched history import with the settings above" @click=${this.startBackfill}>Start Import</button>
                 </div>
               </div>
             </div>

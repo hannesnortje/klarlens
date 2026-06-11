@@ -383,9 +383,10 @@ export class RunDashboard extends LitElement {
             />
           </div>
 
-          <button 
-            type="submit" 
-            class="btn-submit" 
+          <button
+            type="submit"
+            class="btn-submit"
+            title="Queue a backlog sync with the settings above — leave IMAP fields empty for a simulated demo run"
             ?disabled=${isRunning}
           >
             ${isRunning ? 'Triage Running...' : 'Start Triage Backlog Sync'}

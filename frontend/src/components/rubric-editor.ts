@@ -373,7 +373,7 @@ export class RubricEditor extends LitElement {
           <h1>Rubrics Configuration</h1>
           <div class="subtitle">Define categorization scopes and scoring directives for Stage B evaluation</div>
         </div>
-        <button class="btn-create" @click=${() => this.showNewForm = true}>New Rubric Schema</button>
+        <button class="btn-create" title="Create a new classification rubric — categories and scoring rules the AI uses to evaluate emails" @click=${() => this.showNewForm = true}>New Rubric Schema</button>
       </header>
 
       ${this.loading 
@@ -407,7 +407,7 @@ export class RubricEditor extends LitElement {
 
                   ${!rubric.is_active 
                     ? html`
-                        <button class="btn-activate" @click=${() => this.activateRubric(rubric.id)}>
+                        <button class="btn-activate" title="Make this the rubric used for all new AI email evaluations (deactivates the current one)" @click=${() => this.activateRubric(rubric.id)}>
                           Activate this Rubric Schema
                         </button>
                       ` 
@@ -449,10 +449,11 @@ export class RubricEditor extends LitElement {
                   <div class="form-group">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
                       <label>Active Categories</label>
-                      <button 
-                        type="button" 
-                        class="btn-secondary" 
+                      <button
+                        type="button"
+                        class="btn-secondary"
                         style="padding:0.25rem 0.5rem; font-size:0.7rem;"
+                        title="Add another category the AI can classify emails into"
                         @click=${this.addFormCategory}
                       >
                         + Add Category
@@ -474,9 +475,11 @@ export class RubricEditor extends LitElement {
                             .value=${cat.description}
                             @input=${(e: any) => this.handleCategoryChange(idx, 'description', e.target.value)}
                           />
-                          <button 
-                            type="button" 
-                            class="btn-remove-cat" 
+                          <button
+                            type="button"
+                            class="btn-remove-cat"
+                            title="Remove this category"
+                            aria-label="Remove this category"
                             @click=${() => this.removeFormCategory(idx)}
                           >
                             &times;
@@ -487,14 +490,15 @@ export class RubricEditor extends LitElement {
                   </div>
 
                   <div class="modal-buttons">
-                    <button 
-                      type="button" 
-                      class="btn-secondary" 
+                    <button
+                      type="button"
+                      class="btn-secondary"
+                      title="Discard this rubric and close the form"
                       @click=${() => this.showNewForm = false}
                     >
                       Cancel
                     </button>
-                    <button type="submit" class="btn-create">Save Rubric</button>
+                    <button type="submit" class="btn-create" title="Save this rubric schema (activate it separately to put it in use)">Save Rubric</button>
                   </div>
                 </form>
               </div>

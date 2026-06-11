@@ -598,7 +598,7 @@ export class CRMDeals extends LitElement {
           <h1>CRM Pipeline Curated Pool</h1>
           <div class="subtitle">Platform Generalization Data Partition: pool.crm_deals</div>
         </div>
-        <button class="btn-sync" @click=${this.triggerIngest}>Ingest HubSpot deals</button>
+        <button class="btn-sync" title="Fetch CRM deals and run them through the AI opportunity evaluation" @click=${this.triggerIngest}>Ingest HubSpot deals</button>
       </header>
 
       <!-- Metrics -->
@@ -625,14 +625,14 @@ export class CRMDeals extends LitElement {
       <div class="main-layout">
         <div class="left-col">
           <div class="filter-bar">
-            <button class="filter-btn ${this.filterOpportunity === null ? 'active' : ''}" @click=${() => this.setFilter(null)}>All Deals</button>
-            <button class="filter-btn ${this.filterOpportunity === true ? 'active' : ''}" @click=${() => this.setFilter(true)}>Opportunities Only</button>
+            <button class="filter-btn ${this.filterOpportunity === null ? 'active' : ''}" title="Show every imported CRM deal" @click=${() => this.setFilter(null)}>All Deals</button>
+            <button class="filter-btn ${this.filterOpportunity === true ? 'active' : ''}" title="Show only deals the AI flagged as business opportunities" @click=${() => this.setFilter(true)}>Opportunities Only</button>
           </div>
 
           ${this.error
             ? html`<div class="error-banner" role="alert">
                 <span>${this.error}</span>
-                <button class="btn-retry" @click=${() => this.fetchData()}>Retry</button>
+                <button class="btn-retry" title="Try loading the deals again" @click=${() => this.fetchData()}>Retry</button>
               </div>`
             : ''}
 
@@ -720,8 +720,8 @@ export class CRMDeals extends LitElement {
                       </div>
                     </div>
                     <div class="detail-footer">
-                      <button class="btn-close" @click=${() => { this.selectedDeal = null; this.selectedId = null; }}>Close</button>
-                      <button class="btn-action" style="background-color: ${this.selectedDeal.reviewed ? 'var(--color-text-muted)' : 'var(--color-secondary)'}" @click=${() => this.toggleReviewed(this.selectedDeal!)}>
+                      <button class="btn-close" title="Close the deal detail panel" @click=${() => { this.selectedDeal = null; this.selectedId = null; }}>Close</button>
+                      <button class="btn-action" title="Toggle whether this deal counts as handled — reviewed deals leave the active opportunity list" style="background-color: ${this.selectedDeal.reviewed ? 'var(--color-text-muted)' : 'var(--color-secondary)'}" @click=${() => this.toggleReviewed(this.selectedDeal!)}>
                         ${this.selectedDeal.reviewed ? 'Mark Unreviewed' : 'Mark Reviewed'}
                       </button>
                     </div>

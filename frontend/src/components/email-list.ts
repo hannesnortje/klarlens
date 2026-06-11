@@ -480,7 +480,7 @@ export class EmailList extends LitElement {
           <div class="subtitle">AI classification running sovereignty checks</div>
         </div>
         ${this.emails.length > 0 ? html`
-          <button class="btn-sync" @click=${this.triggerSync}>Run Backlog Sync</button>
+          <button class="btn-sync" title="Queue an ingestion job that fetches and AI-triages backlog emails" @click=${this.triggerSync}>Run Backlog Sync</button>
         ` : ''}
       </header>
 
@@ -489,14 +489,16 @@ export class EmailList extends LitElement {
       <div class="main-layout">
         <div class="left-col">
           <div class="filter-bar">
-            <button 
-              class="filter-btn ${this.filterOpportunity === true ? 'active' : ''}" 
+            <button
+              class="filter-btn ${this.filterOpportunity === true ? 'active' : ''}"
+              title="Show only emails the AI flagged as business opportunities"
               @click=${() => this.setOpportunityFilter(true)}
             >
               Project Opportunities
             </button>
-            <button 
-              class="filter-btn ${this.filterOpportunity === null ? 'active' : ''}" 
+            <button
+              class="filter-btn ${this.filterOpportunity === null ? 'active' : ''}"
+              title="Show every triaged email, opportunities and otherwise"
               @click=${() => this.setOpportunityFilter(null)}
             >
               All Inbox
@@ -504,14 +506,16 @@ export class EmailList extends LitElement {
             
             <div style="width: 1px; height: 16px; background-color: var(--border-color); margin: 0 0.25rem;"></div>
 
-            <button 
-              class="filter-btn ${this.filterReviewed === false ? 'active' : ''}" 
+            <button
+              class="filter-btn ${this.filterReviewed === false ? 'active' : ''}"
+              title="Show emails still awaiting your review"
               @click=${() => this.setReviewedFilter(false)}
             >
               Unreviewed
             </button>
-            <button 
-              class="filter-btn ${this.filterReviewed === true ? 'active' : ''}" 
+            <button
+              class="filter-btn ${this.filterReviewed === true ? 'active' : ''}"
+              title="Show emails you have already marked as reviewed"
               @click=${() => this.setReviewedFilter(true)}
             >
               Reviewed Archive
@@ -521,7 +525,7 @@ export class EmailList extends LitElement {
           ${this.error
             ? html`<div class="error-banner" role="alert">
                 <span>${this.error}</span>
-                <button class="btn-retry" @click=${() => this.fetchEmails()}>Retry</button>
+                <button class="btn-retry" title="Try loading the email list again" @click=${() => this.fetchEmails()}>Retry</button>
               </div>`
             : ''}
 
@@ -541,7 +545,7 @@ export class EmailList extends LitElement {
                       <p class="subtitle" style="margin-top: 0.5rem; margin-bottom: 1.5rem;">
                         Run a backlog ingestion to pull new opportunities.
                       </p>
-                      <button class="btn-sync" @click=${this.triggerSync}>Trigger Ingestion Job</button>
+                      <button class="btn-sync" title="Queue an ingestion job that fetches and AI-triages backlog emails" @click=${this.triggerSync}>Trigger Ingestion Job</button>
                     </div>
                   </div>
                 `
