@@ -79,7 +79,8 @@ export class RubricEditor extends LitElement {
     /* Rubric Card Grid */
     .rubrics-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
+      /* min(400px, 100%): cards never force the grid wider than the viewport */
+      grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr));
       gap: 1.5rem;
     }
 

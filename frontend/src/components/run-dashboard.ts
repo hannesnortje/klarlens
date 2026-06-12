@@ -96,6 +96,10 @@ export class RunDashboard extends LitElement {
       border-radius: var(--radius-sm);
       font-family: inherit;
       font-size: 0.85rem;
+      /* inputs' intrinsic width must not force the panel wider than the screen */
+      min-width: 0;
+      width: 100%;
+      box-sizing: border-box;
     }
 
     input:focus {
@@ -329,7 +333,7 @@ export class RunDashboard extends LitElement {
             💡 <strong>Simulated Demo Mode:</strong> Leave the IMAP parameters empty or set to defaults to run a simulated backlog run (processes 10 local sample emails, showing a real-time progress bar).
           </div>
 
-          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1rem;">
+          <div style="display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap:1rem;">
             <div class="form-group">
               <label>Triage Size Limit</label>
               <input 

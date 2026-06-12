@@ -155,6 +155,8 @@ export class CRMDeals extends LitElement {
       flex-direction: column;
       overflow: hidden;
       height: 100%;
+      /* border + padding count into the 100% mobile width instead of overflowing it */
+      box-sizing: border-box;
       background-color: var(--bg-sidebar);
       border: 1px solid var(--border-color);
       border-radius: var(--radius-lg);
