@@ -28,7 +28,7 @@ SOURCES → LAKE (raw, JSONB) → PIPELINE (Stage A embed/filter → Stage B LLM
 
 - **Backend** — FastAPI (pure JSON API: REST + WebSocket), Python. JWT auth, async SQLAlchemy, RQ background workers, runtime (DB-stored) LLM settings.
 - **Frontend** — Lit 3 + Vite + TypeScript static SPA (web components, vanilla CSS, no UI framework).
-- **Infra** — Postgres + pgvector (lake `raw` + pool `pool` schemas), Redis (task queue + WS pub/sub), MinIO (object storage), optional Ollama (local LLM/embeddings).
+- **Infra** — Postgres + pgvector (lake `raw` + pool `pool` schemas), Redis (task queue + WS pub/sub), optional Ollama (local LLM/embeddings).
 - **LLM providers** — Gemini and Anthropic Claude (cloud, behind the PII gateway) and Ollama (local), selectable at runtime in AI Settings.
 
 ---
@@ -40,45 +40,35 @@ SOURCES → LAKE (raw, JSONB) → PIPELINE (Stage A embed/filter → Stage B LLM
 
 ---
 
-## Quick start (Docker)
+## Quick start (one command)
 
 ```bash
-# 1. Configure the three bootstrap secrets (the ONLY required .env step)
-cp .env.example .env
-#    Then edit .env and set:
-#      AES_ENCRYPTION_KEY  — python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-#      JWT_SECRET          — python -c "import secrets; print(secrets.token_urlsafe(48))"
-#      ADMIN_PASSWORD      — your bootstrap admin password
-#    Optional: GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET — only if connecting Gmail via OAuth
-
-# 2. Start the stack (dev mode: hot-reload + source bind-mounts via docker-compose.override.yml)
-docker compose up -d --build
-
-# 3. The backend auto-initializes the DB schema and seeds the admin user + default rubric on startup.
-#    (For an explicit, migration-based init, see "Database migrations" below.)
+git clone <repo-url> klarlens && cd klarlens
+./setup.sh
 ```
 
-Then open the dashboard and sign in with `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
+`setup.sh` generates the three bootstrap secrets into a fresh `.env` (first run
+only — an existing `.env` is never touched), builds and starts the entire stack
+(database, Redis, Ollama, backend API, worker, and the nginx-served frontend),
+waits for the backend to become healthy, and prints the dashboard URL plus the
+generated admin password. Re-running it just restarts the stack.
+
+Then open **http://localhost:6173** and sign in with the printed credentials.
 
 > **LLM provider and API keys are NOT configured in `.env`** — after logging in,
 > open the dashboard's **AI Settings** view to pick the mode (online/hybrid/local),
 > the cloud provider (Gemini or Claude), and enter API keys (stored encrypted,
 > hot-reloaded without restarts).
 
-### Quick start on macOS (Mac Studio / Apple Silicon)
+### macOS (Mac Studio / Apple Silicon)
 
 ```bash
-# 0. One-time prerequisites
-brew install git node
+# One-time prerequisites
+brew install git
 brew install orbstack            # or Docker Desktop — either provides `docker compose`
 
-# 1–3. Same as above: clone, set the three secrets in .env, then
-docker compose up -d --build
-
-# 4. Start the dashboard
-cd frontend && npm install && npm run dev
-
-# 5. Open http://localhost:6173, log in, configure AI Settings in the UI.
+git clone <repo-url> klarlens && cd klarlens
+./setup.sh                       # same one command — everything runs in containers
 
 # Optional — fast local AI: run Ollama natively (Metal GPU; the container is CPU-only on macOS)
 brew install --cask ollama
@@ -86,18 +76,30 @@ ollama pull gemma2 && ollama pull nomic-embed-text
 #   → in AI Settings, set the Ollama URL to http://host.docker.internal:11434
 ```
 
+### Manual start (instead of `setup.sh`)
+
+```bash
+cp .env.example .env
+#  Set the three bootstrap secrets (generators are in the file):
+#    AES_ENCRYPTION_KEY, JWT_SECRET, ADMIN_PASSWORD
+#  Optional: GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET — only if connecting Gmail via OAuth
+docker compose -f docker-compose.yml up -d --build   # full stack incl. frontend
+```
+
+The backend auto-initializes the DB schema and seeds the admin user + default
+rubric on startup. (For explicit migration-based init, see "Database migrations".)
+
 ### Service URLs / ports
 
-| Service        | URL                                | Notes                                  |
-|----------------|------------------------------------|----------------------------------------|
-| Backend API    | http://localhost:9080              | OpenAPI docs at `/docs`, health `/health` |
-| Frontend (dev) | http://localhost:6173              | `cd frontend && npm run dev`           |
-| Postgres       | localhost:54320                    | user/db from `.env` (`postgres`/`klarlens`) |
-| Redis          | localhost:63790                    | task queue + WS pub/sub                |
-| MinIO          | localhost:9030 (API) / 9031 (console) | object storage                      |
-| Ollama         | localhost:11434                    | local LLM (optional)                   |
+| Service     | URL                       | Notes                                       |
+|-------------|---------------------------|---------------------------------------------|
+| Frontend    | http://localhost:6173     | nginx container (prod-style); Vite dev server in dev mode |
+| Backend API | http://localhost:9080     | OpenAPI docs at `/docs`, health `/health`   |
+| Postgres    | localhost:54320           | user/db from `.env` (`postgres`/`klarlens`) |
+| Redis       | localhost:63790           | task queue + WS pub/sub                     |
+| Ollama      | localhost:11434           | local LLM/embeddings (optional)             |
 
-> The frontend dev server proxies `/api` and `/ws` to `http://localhost:9080`.
+> The frontend (nginx in prod, Vite in dev) proxies `/api` and `/ws` to the backend.
 
 ---
 
@@ -107,7 +109,7 @@ Run infra in Docker, app processes on the host:
 
 ```bash
 # Infra only
-docker compose up -d db redis minio
+docker compose up -d db redis
 
 # Backend
 cd backend
@@ -169,9 +171,9 @@ cd frontend && npm test
 
 ## Dev vs production
 
-- `docker-compose.yml` is the **production-safe base** (no `--reload`, immutable images, healthchecks).
-- `docker-compose.override.yml` is auto-applied by `docker compose up` and adds dev hot-reload + source bind-mounts.
-- Production-style run (ignores the override): `docker compose -f docker-compose.yml up -d --build`.
+- `docker-compose.yml` is the **production-safe base** (no `--reload`, immutable images, healthchecks) and includes the nginx-served **frontend** container.
+- `docker-compose.override.yml` is auto-applied by `docker compose up` and adds dev hot-reload + source bind-mounts. It also assigns the `frontend` container a `prod-only` profile, so plain `docker compose up` does **not** start it — in dev you run the Vite dev server (`cd frontend && npm run dev`) on the same port 6173.
+- Production-style run (ignores the override, starts the frontend container): `docker compose -f docker-compose.yml up -d --build` — this is what `setup.sh` runs.
 
 ---
 

@@ -11,3 +11,10 @@ services:
   worker:
     volumes:
       - ./backend:/app
+
+  # In dev the frontend runs as the Vite dev server (`npm run dev`) for hot
+  # reload; the non-default profile keeps the nginx container from starting
+  # (and from claiming port 6173). Prod-style runs (-f docker-compose.yml)
+  # ignore this file and start it.
+  frontend:
+    profiles: ["prod-only"]

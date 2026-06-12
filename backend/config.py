@@ -8,12 +8,19 @@ from a `.env` file at the backend directory or repository root.
 """
 import logging
 from functools import lru_cache
-from typing import ClassVar, List
+from typing import Annotated, ClassVar, List
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
+
+# Default browser origins allowed when CORS_ORIGINS is not explicitly set.
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:6173",
+    "http://127.0.0.1:6173",
+    "http://localhost:9080",
+]
 
 
 class Settings(BaseSettings):
@@ -32,17 +39,12 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/klarlens"
     redis_url: str = "redis://localhost:6379/0"
 
-    minio_endpoint: str = "minio:9000"
-    minio_access_key: str = "minioadmin"
-    minio_secret_key: str = "minioadmin"
-
     # --- HTTP / CORS ---
-    # Accepts a comma-separated string (env) or a list.
-    cors_origins: List[str] = [
-        "http://localhost:6173",
-        "http://127.0.0.1:6173",
-        "http://localhost:9080",
-    ]
+    # Accepts a comma-separated string (env) or a list. NoDecode keeps
+    # pydantic-settings from JSON-decoding the raw env value (an empty or
+    # comma-separated CORS_ORIGINS would otherwise raise) — the validator
+    # below parses it instead.
+    cors_origins: Annotated[List[str], NoDecode] = list(_DEFAULT_CORS_ORIGINS)
 
     # --- Cryptography (PII mappings + credentials at rest) ---
     aes_encryption_key: str = ""
@@ -78,7 +80,9 @@ class Settings(BaseSettings):
     @classmethod
     def _split_origins(cls, v):
         if isinstance(v, str):
-            return [o.strip() for o in v.split(",") if o.strip()]
+            parts = [o.strip() for o in v.split(",") if o.strip()]
+            # Empty/blank env value falls back to the sensible defaults.
+            return parts or list(_DEFAULT_CORS_ORIGINS)
         return v
 
     @property
