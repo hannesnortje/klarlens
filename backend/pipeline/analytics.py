@@ -247,9 +247,25 @@ async def execute_readonly_query(sql: str, db_session: AsyncSession) -> List[Dic
     if not is_sql_safe(sql):
         raise ValueError("Security violation: SQL query is unsafe or references restricted tables.")
 
+    def _jsonable(value):
+        """Rows are sent over WebSocket JSON; coerce DB types JSON can't carry."""
+        import datetime as _dt
+        import decimal as _dec
+        import uuid as _uuid
+        if isinstance(value, (_dt.datetime, _dt.date)):
+            return value.isoformat()
+        if isinstance(value, _dec.Decimal):
+            return float(value)
+        if isinstance(value, _uuid.UUID):
+            return str(value)
+        return value
+
     try:
         res = await db_session.execute(text(sql))
-        rows = [dict(row) for row in res.mappings().all()]
+        rows = [
+            {k: _jsonable(v) for k, v in dict(row).items()}
+            for row in res.mappings().all()
+        ]
         await db_session.rollback()  # Ensure transaction is clean and no changes remain
         return rows
     except Exception as e:

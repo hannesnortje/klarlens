@@ -179,14 +179,25 @@ async def websocket_chat(websocket: WebSocket):
             
             if not query_text.strip():
                 continue
-                
-            # Classify user intent
-            intent = await route_user_intent(query_text)
-            
+
+            # In online/hybrid mode, nothing raw may leave the machine: the
+            # question (and, per branch, retrieved sources or result rows) are
+            # anonymised through one shared per-request scope, and LLM outputs
+            # are re-hydrated before reaching the user or the local database.
+            # Local mode sends raw text — the LLM runs on this machine.
+            scope = EphemeralPIIScope(pii_gateway) if get_llm_mode() != "local" else None
+            safe_question = scope.anonymize(query_text) if scope else query_text
+
+            # Classify user intent (LLM call → anonymised question)
+            intent = await route_user_intent(safe_question)
+
             if intent == "ANALYTICS":
-                # 1. Generate SQL
-                sql = await generate_sql_query(query_text)
-                
+                # 1. Generate SQL from the anonymised question, then re-hydrate
+                # the SQL locally so WHERE clauses match the real data.
+                sql = await generate_sql_query(safe_question)
+                if scope:
+                    sql = scope.deanonymize(sql)
+
                 # 2. Verify SQL safety
                 if not is_sql_safe(sql):
                     await websocket.send_json({
@@ -198,7 +209,7 @@ async def websocket_chat(websocket: WebSocket):
                         "citations": []
                     })
                     continue
-                
+
                 # 3. Stream a short reasoning text to the user
                 reasoning = f"Executing query to fetch the requested analytics:\n`{sql}`\n\n"
                 for word in reasoning.split(" "):
@@ -207,18 +218,36 @@ async def websocket_chat(websocket: WebSocket):
                         "text": word + " "
                     })
                     await asyncio.sleep(0.01)
-                
-                # 4. Execute SQL
+
+                # 4. Execute SQL (local Postgres — raw values are fine here)
                 try:
                     async with AsyncSessionLocal() as session:
                         rows = await execute_readonly_query(sql, session)
-                    
+
                     columns = list(rows[0].keys()) if rows else []
-                    
-                    # 5. Determine visualization layout
-                    vis_decision = await determine_visualization(query_text, columns, rows)
-                    
-                    # 6. Stream final analytics payload
+
+                    # 5. Determine visualization layout. Only rows[:3] reach the
+                    # LLM prompt, so scrub the string values of exactly those
+                    # rows; the rest stay raw for the rule-based fallback.
+                    if scope and rows:
+                        safe_sample = [
+                            {k: scope.anonymize(v) if isinstance(v, str) else v for k, v in row.items()}
+                            for row in rows[:3]
+                        ]
+                        vis_rows = safe_sample + rows[3:]
+                    else:
+                        vis_rows = rows
+                    vis_decision = await determine_visualization(safe_question, columns, vis_rows)
+
+                    # Re-hydrate any tokens the LLM echoed into the chart config
+                    # (titles/labels) — these are shown to the user.
+                    if scope:
+                        vis_decision["config"] = {
+                            k: scope.deanonymize(v) if isinstance(v, str) else v
+                            for k, v in (vis_decision.get("config") or {}).items()
+                        }
+
+                    # 6. Stream final analytics payload (browser-only: raw rows)
                     await websocket.send_json({
                         "event": "analytics",
                         "sql": sql,
@@ -232,20 +261,13 @@ async def websocket_chat(websocket: WebSocket):
                         "event": "token",
                         "text": f"\n\nAn error occurred while executing the query: {err_msg}"
                     })
-                
+
                 await websocket.send_json({
                     "event": "done",
                     "citations": []
                 })
-                
+
             else: # RETRIEVAL
-                # In online/hybrid mode, nothing raw may leave the machine: the
-                # question and every retrieved source are anonymised through one
-                # shared per-request scope (same person = same token everywhere),
-                # and the LLM's answer is re-hydrated before reaching the user.
-                # Local mode sends raw text — the LLM runs on this machine.
-                scope = EphemeralPIIScope(pii_gateway) if get_llm_mode() != "local" else None
-                safe_question = scope.anonymize(query_text) if scope else query_text
 
                 # Perform Hybrid Search Retrieval over parsed opportunities.
                 # FTS runs locally in Postgres, so the raw question is safe

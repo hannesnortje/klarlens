@@ -175,3 +175,79 @@ async def test_chat_rag_context_is_anonymised_online(monkeypatch):
     assert full_text is not None and "John Doe" in full_text
     # Citation markers pass through untouched
     assert "[1]" in streamed
+
+
+@pytest.mark.asyncio
+async def test_chat_analytics_branch_is_anonymised_online(monkeypatch):
+    """Analytics branch: the question goes anonymised to intent/SQL/vis LLM
+    calls, generated SQL is re-hydrated before local execution, sample rows are
+    scrubbed before the visualization prompt, and the chart config shown to the
+    user is re-hydrated. Email-address assertions are used because Presidio's
+    EMAIL recognizer is deterministic (regex-based)."""
+    import api.websocket as ws_mod
+
+    monkeypatch.setenv("LLM_MODE", "online")
+
+    captured = {}
+
+    async def fake_intent(q):
+        captured["intent_q"] = q
+        return "ANALYTICS"
+
+    async def fake_gen_sql(q):
+        captured["sql_q"] = q
+        # Echo the (anonymised) question into the SQL so the handler's
+        # de-anonymisation round-trip is observable at execution time.
+        return f"SELECT count(*) AS count FROM pool.emails -- {q}"
+
+    async def fake_execute(sql, session):
+        captured["executed_sql"] = sql
+        return [{"sender": "John Doe <john.doe@example.com>", "count": 3}]
+
+    async def fake_vis(q, columns, rows):
+        captured["vis_q"] = q
+        captured["vis_rows"] = rows
+        # Echo a token back in the title to verify config re-hydration
+        import re as _re
+        tok = (_re.findall(r"\[EMAIL_\d+\]", str(rows)) or ["[EMAIL_1]"])[0]
+        return {"type": "table", "config": {"title": f"Emails from {tok}", "columns": ["sender", "count"]}}
+
+    monkeypatch.setattr(ws_mod, "route_user_intent", fake_intent)
+    monkeypatch.setattr(ws_mod, "generate_sql_query", fake_gen_sql)
+    monkeypatch.setattr(ws_mod, "is_sql_safe", lambda sql: True)
+    monkeypatch.setattr(ws_mod, "execute_readonly_query", fake_execute)
+    monkeypatch.setattr(ws_mod, "determine_visualization", fake_vis)
+
+    question = "How many emails did john.doe@example.com send?"
+
+    def run_ws_client():
+        client = TestClient(app)
+        with client.websocket_connect("/ws/chat") as websocket:
+            websocket.send_json({"message": question})
+            analytics = None
+            for _ in range(60):
+                resp = websocket.receive_json()
+                if resp.get("event") == "analytics":
+                    analytics = resp
+                elif resp.get("event") == "done":
+                    break
+            return analytics
+
+    analytics = await asyncio.to_thread(run_ws_client)
+
+    # Every LLM-bound text was anonymised (EMAIL detection is deterministic)
+    for key in ("intent_q", "sql_q", "vis_q"):
+        assert "john.doe@example.com" not in captured[key], key
+    assert "[EMAIL_" in captured["sql_q"]
+
+    # The SQL executed against local Postgres was re-hydrated
+    assert "john.doe@example.com" in captured["executed_sql"]
+    assert "[EMAIL_" not in captured["executed_sql"]
+
+    # The sample rows passed to the visualization LLM were scrubbed
+    assert "john.doe@example.com" not in str(captured["vis_rows"][:3])
+
+    # The user-facing payload: config title re-hydrated, data rows raw
+    assert analytics is not None
+    assert "john.doe@example.com" in analytics["config"]["title"]
+    assert analytics["data"][0]["sender"] == "John Doe <john.doe@example.com>"
