@@ -9,16 +9,22 @@ async def hybrid_retrieve_emails(
     query_text: str,
     session: AsyncSession,
     limit: int = 5,
+    embedding_text: str = None,
 ) -> List[Dict[str, Any]]:
     """
     Perform hybrid retrieval (pgvector dense cosine similarity + Postgres FTS).
     Returns list of dictionaries containing email records and source citations.
+
+    embedding_text: optional anonymised variant of the query used ONLY for the
+    embedding API call (which may be a cloud service). FTS runs locally inside
+    Postgres, so the raw query_text is always safe to use there — keeping exact
+    name matching intact even when the embedding text is pseudonymised.
     """
     if not query_text.strip():
         return []
 
     # 1. Generate query vector embedding
-    query_vector = await llm_provider.get_embedding(query_text)
+    query_vector = await llm_provider.get_embedding(embedding_text or query_text)
 
     # 2. Dense vector similarity + bilingual FTS ranking in Postgres (pgvector)
     sql = text("""

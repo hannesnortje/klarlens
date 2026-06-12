@@ -130,20 +130,24 @@ async def run_triage_pipeline(raw_email_id: uuid.UUID, db_session: AsyncSession)
             print(f"Email {raw_email.id} filtered in Stage A (automated sender/subject).")
             return True
 
-        # STAGE A: Generate Vector Embedding
-        # (Using truncated Matryoshka Gemini embeddings for hybrid vector retrieval)
-        embedding = await llm_provider.get_embedding(body)
-        pool_email.embedding = embedding
-
-        # Add pool_email to session first so SQLAlchemy's unit of work resolves foreign key ordering
+        # Add pool_email to the session before anonymisation: the PII mapping
+        # rows reference its id, and SQLAlchemy's unit of work orders the
+        # inserts correctly only if the parent is pending in the same session.
         db_session.add(pool_email)
 
-        # STAGE B: Reversible PII Anonymization (only if not local-only)
+        # STAGE B: Reversible PII Anonymization — BEFORE the embedding call, so
+        # no raw PII ever reaches the embedding API in online/hybrid mode.
         llm_mode = get_llm_mode()
         if llm_mode == "local":
             anonymized_body = body
         else:
             anonymized_body = await pii_gateway.anonymize(body, pool_email.id, db_session)
+
+        # STAGE A: Generate Vector Embedding (of the anonymised text in
+        # online/hybrid mode; placeholders cost a little name-matching quality
+        # but keep the vector API free of personal data)
+        embedding = await llm_provider.get_embedding(anonymized_body)
+        pool_email.embedding = embedding
 
         # Build rubric instructions prompt
         categories_desc = "\n".join([f"- {cat['name']}: {cat['description']}" for cat in active_rubric.categories])

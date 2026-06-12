@@ -13,7 +13,9 @@ from api.auth import authenticate_ws_token
 from pipeline.retrieval import hybrid_retrieve_emails
 
 logger = logging.getLogger(__name__)
-from pipeline.triage import llm_provider
+from pipeline.triage import llm_provider, pii_gateway
+from providers.llm import get_llm_mode
+from gateway.pii import EphemeralPIIScope
 from pipeline.analytics import (
     route_user_intent,
     generate_sql_query,
@@ -237,26 +239,45 @@ async def websocket_chat(websocket: WebSocket):
                 })
                 
             else: # RETRIEVAL
-                # Perform Hybrid Search Retrieval over parsed opportunities
+                # In online/hybrid mode, nothing raw may leave the machine: the
+                # question and every retrieved source are anonymised through one
+                # shared per-request scope (same person = same token everywhere),
+                # and the LLM's answer is re-hydrated before reaching the user.
+                # Local mode sends raw text — the LLM runs on this machine.
+                scope = EphemeralPIIScope(pii_gateway) if get_llm_mode() != "local" else None
+                safe_question = scope.anonymize(query_text) if scope else query_text
+
+                # Perform Hybrid Search Retrieval over parsed opportunities.
+                # FTS runs locally in Postgres, so the raw question is safe
+                # there (exact name search keeps working); only the embedding
+                # API call gets the anonymised text.
                 async with AsyncSessionLocal() as session:
-                    sources = await hybrid_retrieve_emails(query_text, session, limit=3)
-                    
+                    sources = await hybrid_retrieve_emails(
+                        query_text, session, limit=3, embedding_text=safe_question
+                    )
+
                 if sources:
                     context_blocks = []
                     for idx, src in enumerate(sources):
+                        # Bound the per-source context (keeps the prompt sane and
+                        # caps the per-request NER cost on huge newsletter bodies)
+                        body_excerpt = (src['cleaned_body'] or "")[:4000]
+                        sender = scope.anonymize(src['sender']) if scope else src['sender']
+                        subject = scope.anonymize(src['subject']) if scope else src['subject']
+                        content = scope.anonymize(body_excerpt) if scope else body_excerpt
                         context_blocks.append(
                             f"Source [{idx + 1}]:\n"
-                            f"From: {src['sender']}\n"
-                            f"Subject: {src['subject']}\n"
-                            f"Content: {src['cleaned_body']}\n"
+                            f"From: {sender}\n"
+                            f"Subject: {subject}\n"
+                            f"Content: {content}\n"
                         )
                     context_str = "\n---\n".join(context_blocks)
-                    
+
                     prompt = f"""
 You are a helpful business intelligence assistant for klarlens.
-Answer the user's question: "{query_text}" based STRICTLY on the email source contexts below.
-Provide a clear, professional answer. 
-You must cite the sources using the numeric tokens like [1], [2] when referencing information. 
+Answer the user's question: "{safe_question}" based STRICTLY on the email source contexts below.
+Provide a clear, professional answer.
+You must cite the sources using the numeric tokens like [1], [2] when referencing information.
 Do not make up facts or include information that is not in the context.
 
 ### SOURCE CONTEXTS:
@@ -265,20 +286,37 @@ Do not make up facts or include information that is not in the context.
                 else:
                     prompt = f"""
 You are a helpful business intelligence assistant for klarlens.
-The user is asking: "{query_text}".
+The user is asking: "{safe_question}".
 Tell the user politely that no relevant email records were found in their processed opportunities to answer this question.
 """
-                
-                # Stream chat tokens
-                async for token in llm_provider.chat_stream(prompt):
+
+                # Safe to log at debug: with a scope the prompt is anonymised
+                logger.debug("Chat prompt (mode=%s): %s", get_llm_mode(), prompt[:1000])
+
+                # Stream chat tokens; with a scope active, placeholders are
+                # re-hydrated on the fly so the user sees real names live.
+                full_answer_parts = []
+                token_stream = llm_provider.chat_stream(prompt)
+                if scope:
+                    token_stream = scope.rehydrate_stream(token_stream)
+                async for token in token_stream:
+                    full_answer_parts.append(token)
                     await websocket.send_json({
                         "event": "token",
                         "text": token
                     })
-                    
-                # Stream citation metadata at completion of the response
+
+                # Stream citation metadata at completion of the response.
+                # Citations go only to the user's browser (never the LLM), so
+                # they stay raw. full_text is the safety-net final answer: one
+                # more deanonymize pass catches any token the incremental
+                # rehydrator might have missed (idempotent otherwise).
+                full_answer = "".join(full_answer_parts)
+                if scope:
+                    full_answer = scope.deanonymize(full_answer)
                 await websocket.send_json({
                     "event": "done",
+                    "full_text": full_answer,
                     "citations": [
                         {
                             "id": src["id"],

@@ -1,6 +1,7 @@
+import re
 import uuid
 import logging
-from typing import List, Dict, Tuple
+from typing import AsyncIterator, List, Dict, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from presidio_analyzer import AnalyzerEngine, RecognizerResult
@@ -18,6 +19,13 @@ PRESIDIO_CONFIG = {
         {"lang_code": "en", "model_name": "en_core_web_sm"},
         {"lang_code": "de", "model_name": "de_core_news_sm"}
     ]
+}
+
+# Entity type -> friendly token label
+LABEL_MAP = {
+    "PERSON": "PERSON",
+    "EMAIL_ADDRESS": "EMAIL",
+    "PHONE_NUMBER": "PHONE"
 }
 
 class PIIGateway:
@@ -74,9 +82,19 @@ class PIIGateway:
                 
         return merged
 
+    def _detect(self, text: str) -> List[RecognizerResult]:
+        """Analyze in both English and German (mixed business mail), merge overlaps,
+        and return results sorted right-to-left for offset-safe replacement."""
+        results_de = self.analyzer.analyze(text=text, language="de", entities=["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER"])
+        results_en = self.analyzer.analyze(text=text, language="en", entities=["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER"])
+
+        merged_results = self._merge_results(results_de, results_en)
+        merged_results.sort(key=lambda x: x.start, reverse=True)
+        return merged_results
+
     async def anonymize(self, text: str, record_id: uuid.UUID, db_session: AsyncSession, mapping_model=None) -> str:
         """
-        Scan text for PII (PERSON, EMAIL_ADDRESS, PHONE_NUMBER, LOCATION).
+        Scan text for PII (PERSON, EMAIL_ADDRESS, PHONE_NUMBER).
         Replaces detected names with encrypted tokens and saves mapping to DB.
         """
         if not text.strip():
@@ -85,33 +103,40 @@ class PIIGateway:
         if mapping_model is None:
             mapping_model = PIIMapping
 
-        # Analyze in both English and German to catch entities in mixed business mail
-        results_de = self.analyzer.analyze(text=text, language="de", entities=["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER"])
-        results_en = self.analyzer.analyze(text=text, language="en", entities=["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER"])
-        
-        merged_results = self._merge_results(results_de, results_en)
-        
-        # Sort from right-to-left (reverse) to replace indices without corrupting offsets
-        merged_results.sort(key=lambda x: x.start, reverse=True)
-        
-        tokens_cache: Dict[Tuple[str, str], str] = {} # maps (original_value, entity_type) -> token placeholder
-        token_counters = {"PERSON": 1, "EMAIL_ADDRESS": 1, "PHONE_NUMBER": 1}
-        
+        merged_results = self._detect(text)
+
+        # Seed cache and counters from any existing mappings for this record, so
+        # anonymising the same record twice (failure retry, or a second field
+        # like the subject) reuses tokens instead of minting conflicting
+        # duplicates ([PERSON_1] must never mean two different people).
+        tokens_cache: Dict[Tuple[str, str], str] = {}  # (original_value, entity_label) -> token
+        token_counters = {"PERSON": 1, "EMAIL": 1, "PHONE": 1}
+
+        if mapping_model == PIIMapping:
+            existing_stmt = select(mapping_model).where(mapping_model.email_id == record_id)
+        else:
+            existing_stmt = select(mapping_model).where(mapping_model.crm_deal_id == record_id)
+        existing = (await db_session.execute(existing_stmt)).scalars().all()
+        for m in existing:
+            try:
+                value = self.decrypt(m.encrypted_value)
+            except Exception:
+                continue
+            tokens_cache[(value, m.entity_type)] = m.token
+            try:
+                idx = int(m.token.strip("[]").rsplit("_", 1)[1])
+            except (ValueError, IndexError):
+                continue
+            token_counters[m.entity_type] = max(token_counters.get(m.entity_type, 1), idx + 1)
+
         new_mappings = []
         mutable_text = list(text)
 
         for res in merged_results:
             original_val = "".join(mutable_text[res.start:res.end])
-            
-            # Map Entity Type to friendly token label
-            label_map = {
-                "PERSON": "PERSON",
-                "EMAIL_ADDRESS": "EMAIL",
-                "PHONE_NUMBER": "PHONE"
-            }
-            entity_label = label_map.get(res.entity_type, "ENTITY")
-            
-            # Check if this exact text was already anonymized in this mail/record
+            entity_label = LABEL_MAP.get(res.entity_type, "ENTITY")
+
+            # Check if this exact text was already anonymized for this record
             cache_key = (original_val, entity_label)
             if cache_key in tokens_cache:
                 token = tokens_cache[cache_key]
@@ -120,10 +145,10 @@ class PIIGateway:
                 token = f"[{entity_label}_{count}]"
                 token_counters[entity_label] = count + 1
                 tokens_cache[cache_key] = token
-                
+
                 # Encrypt original value
                 encrypted_val = self.encrypt(original_val)
-                
+
                 # Build DB Model dynamically
                 mapping_args = {
                     "token": token,
@@ -134,10 +159,10 @@ class PIIGateway:
                     mapping_args["email_id"] = record_id
                 else:
                     mapping_args["crm_deal_id"] = record_id
-                    
+
                 mapping = mapping_model(**mapping_args)
                 new_mappings.append(mapping)
-                
+
             # Replace character slice with token
             mutable_text[res.start:res.end] = list(token)
 
@@ -145,7 +170,7 @@ class PIIGateway:
         if new_mappings:
             db_session.add_all(new_mappings)
             await db_session.flush() # flush to generate IDs without committing transaction yet
-            
+
         return "".join(mutable_text)
 
     async def deanonymize(self, text: str, record_id: uuid.UUID, db_session: AsyncSession, mapping_model=None) -> str:
@@ -173,12 +198,84 @@ class PIIGateway:
         de_text = text
         # Replace tokens (order by length desc to avoid partial token replacement, e.g. [PERSON_10] before [PERSON_1])
         sorted_mappings = sorted(mappings, key=lambda x: len(x.token), reverse=True)
-        
+
         for m in sorted_mappings:
             try:
                 decrypted_val = self.decrypt(m.encrypted_value)
                 de_text = de_text.replace(m.token, decrypted_val)
             except Exception as e:
                 print(f"Failed to decrypt PII token {m.token} for record {record_id}: {e}")
-                
+
         return de_text
+
+
+class EphemeralPIIScope:
+    """In-memory anonymisation scope for a single request (e.g. one chat turn).
+
+    All texts passed through one scope share a single token namespace, so the
+    same person gets the same token in the user's question and every retrieved
+    source — and two sources can never collide on [PERSON_1] meaning different
+    people (which the per-email DB mappings cannot guarantee). The token→value
+    map lives only in this object; nothing is written to the database.
+    """
+
+    # A trailing fragment that could still grow into a [TYPE_N] token
+    _PARTIAL_TOKEN_RE = re.compile(r"\[[A-Z0-9_]{0,11}$")
+
+    def __init__(self, gateway: PIIGateway):
+        self._gateway = gateway
+        self._value_to_token: Dict[Tuple[str, str], str] = {}
+        self._token_to_value: Dict[str, str] = {}
+        self._counters: Dict[str, int] = {"PERSON": 1, "EMAIL": 1, "PHONE": 1}
+
+    def anonymize(self, text: str) -> str:
+        if not text or not text.strip():
+            return text
+
+        mutable_text = list(text)
+        for res in self._gateway._detect(text):
+            original_val = "".join(mutable_text[res.start:res.end])
+            entity_label = LABEL_MAP.get(res.entity_type, "ENTITY")
+
+            cache_key = (original_val, entity_label)
+            token = self._value_to_token.get(cache_key)
+            if token is None:
+                count = self._counters.get(entity_label, 1)
+                token = f"[{entity_label}_{count}]"
+                self._counters[entity_label] = count + 1
+                self._value_to_token[cache_key] = token
+                self._token_to_value[token] = original_val
+
+            mutable_text[res.start:res.end] = list(token)
+
+        return "".join(mutable_text)
+
+    def deanonymize(self, text: str) -> str:
+        if not text:
+            return text
+        # Longest tokens first so [PERSON_10] is never clobbered by [PERSON_1]
+        for token in sorted(self._token_to_value, key=len, reverse=True):
+            text = text.replace(token, self._token_to_value[token])
+        return text
+
+    async def rehydrate_stream(self, chunks: AsyncIterator[str]) -> AsyncIterator[str]:
+        """Wrap an LLM token stream, replacing completed [TYPE_N] tokens with
+        their original values as they appear. Only a trailing fragment that
+        could still become a token (an unclosed '[…') is held back, so the
+        user sees real names streaming live without placeholder flicker."""
+        buffer = ""
+        async for chunk in chunks:
+            buffer += chunk or ""
+
+            cut = len(buffer)
+            open_idx = buffer.rfind("[")
+            if open_idx != -1 and "]" not in buffer[open_idx:]:
+                if self._PARTIAL_TOKEN_RE.fullmatch(buffer[open_idx:]):
+                    cut = open_idx
+
+            emit, buffer = buffer[:cut], buffer[cut:]
+            if emit:
+                yield self.deanonymize(emit)
+
+        if buffer:
+            yield self.deanonymize(buffer)

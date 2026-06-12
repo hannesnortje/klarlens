@@ -40,7 +40,11 @@ async def test_connection_manager_broadcast():
     assert "test_topic" not in custom_manager.active_connections
 
 @pytest.mark.asyncio
-async def test_websocket_chat_stream(db_session):
+async def test_websocket_chat_stream(db_session, monkeypatch):
+    # This test covers the streaming protocol + citations; run it in local mode
+    # so the online-mode anonymisation scope (covered by its own test below)
+    # doesn't alter retrieval inputs.
+    monkeypatch.setenv("LLM_MODE", "local")
     # Seed an email in the test database using current db_session
     email_id = uuid.uuid4()
     email = Email(
@@ -90,3 +94,84 @@ async def test_websocket_chat_stream(db_session):
     assert len(citations) > 0
     assert "mobile app" in citations[0]["subject"].lower()
     assert len(citations[0]["sender"]) > 0
+
+
+@pytest.mark.asyncio
+async def test_chat_rag_context_is_anonymised_online(monkeypatch):
+    """Gap-2/3 regression: in online mode the LLM prompt must contain only
+    placeholder tokens, while the user-facing answer is re-hydrated.
+
+    Retrieval is faked (its ranking is covered by test_retrieval.py) so this
+    test is hermetic against whatever else is in the dev database."""
+    import api.websocket as ws_mod
+
+    monkeypatch.setenv("LLM_MODE", "online")
+
+    source = {
+        "id": str(uuid.uuid4()),
+        "subject": "Delivery App Quotation",
+        "sender": "John Doe <john.doe@example.com>",
+        "sent_at": None,
+        "cleaned_body": "John Doe wants a delivery app built. Contact john.doe@example.com.",
+        "category": "Project Proposal / Lead",
+        "vector_score": 1.0,
+        "fts_score": 1.0,
+    }
+
+    async def fake_retrieve(query_text, session, limit=3, embedding_text=None):
+        return [source]
+
+    monkeypatch.setattr(ws_mod, "hybrid_retrieve_emails", fake_retrieve)
+
+    captured = {}
+
+    def fake_chat_stream(prompt):
+        captured["prompt"] = prompt
+        # Reference every person token the scope assigned (the NER can
+        # false-positive on the question, so numbers aren't predictable).
+        # Split the first one across chunks to exercise the holdback
+        # rehydrator.
+        import re as _re
+        tokens_in_prompt = list(dict.fromkeys(_re.findall(r"\[PERSON_\d+\]", prompt))) or ["[PERSON_1]"]
+        first, rest = tokens_in_prompt[0], tokens_in_prompt[1:]
+
+        async def gen():
+            yield f"Quote requested by {first[:5]}"
+            yield f"{first[5:]}"
+            for tok in rest:
+                yield f" and {tok}"
+            yield ", see [1]."
+        return gen()
+
+    monkeypatch.setattr(ws_mod.llm_provider, "chat_stream", fake_chat_stream)
+
+    def run_ws_client():
+        client = TestClient(app)
+        with client.websocket_connect("/ws/chat") as websocket:
+            websocket.send_json({"message": "delivery app quotation"})
+            tokens, full_text = [], None
+            for _ in range(30):
+                resp = websocket.receive_json()
+                if resp.get("event") == "token":
+                    tokens.append(resp.get("text"))
+                elif resp.get("event") == "done":
+                    full_text = resp.get("full_text")
+                    break
+            return tokens, full_text
+
+    tokens, full_text = await asyncio.to_thread(run_ws_client)
+
+    # The prompt sent to the (cloud) LLM never contained raw PII
+    prompt = captured["prompt"]
+    assert "John Doe" not in prompt
+    assert "john.doe@example.com" not in prompt
+    assert "[PERSON_" in prompt
+    assert "[EMAIL_" in prompt
+
+    # But the user sees the real name, both streamed and in the final text
+    streamed = "".join(tokens)
+    assert "John Doe" in streamed
+    assert "[PERSON_" not in streamed
+    assert full_text is not None and "John Doe" in full_text
+    # Citation markers pass through untouched
+    assert "[1]" in streamed

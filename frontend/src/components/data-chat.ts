@@ -422,12 +422,13 @@ export class DataChat extends LitElement {
           this.isGenerating = false;
           this.currentCitations = payload.citations || [];
           
-          // Commit streamed message to list
+          // Commit streamed message to list (prefer the server's final
+          // rehydrated full_text over the accumulated stream when present)
           this.messages = [
             ...this.messages,
             {
               sender: 'assistant',
-              text: this.currentStreamedText,
+              text: payload.full_text || this.currentStreamedText,
               type: this.currentAnalytics ? 'analytics' : 'text',
               sql: this.currentAnalytics?.sql,
               visualization: this.currentAnalytics?.visualization,
