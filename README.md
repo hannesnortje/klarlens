@@ -43,14 +43,13 @@ SOURCES → LAKE (raw, JSONB) → PIPELINE (Stage A embed/filter → Stage B LLM
 ## Quick start (Docker)
 
 ```bash
-# 1. Configure environment
+# 1. Configure the three bootstrap secrets (the ONLY required .env step)
 cp .env.example .env
-#    Then edit .env and set, at minimum:
+#    Then edit .env and set:
 #      AES_ENCRYPTION_KEY  — python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 #      JWT_SECRET          — python -c "import secrets; print(secrets.token_urlsafe(48))"
 #      ADMIN_PASSWORD      — your bootstrap admin password
-#      GEMINI_API_KEY      — if using online LLM mode
-#      GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET — if connecting Gmail via OAuth
+#    Optional: GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET — only if connecting Gmail via OAuth
 
 # 2. Start the stack (dev mode: hot-reload + source bind-mounts via docker-compose.override.yml)
 docker compose up -d --build
@@ -60,6 +59,32 @@ docker compose up -d --build
 ```
 
 Then open the dashboard and sign in with `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
+
+> **LLM provider and API keys are NOT configured in `.env`** — after logging in,
+> open the dashboard's **AI Settings** view to pick the mode (online/hybrid/local),
+> the cloud provider (Gemini or Claude), and enter API keys (stored encrypted,
+> hot-reloaded without restarts).
+
+### Quick start on macOS (Mac Studio / Apple Silicon)
+
+```bash
+# 0. One-time prerequisites
+brew install git node
+brew install orbstack            # or Docker Desktop — either provides `docker compose`
+
+# 1–3. Same as above: clone, set the three secrets in .env, then
+docker compose up -d --build
+
+# 4. Start the dashboard
+cd frontend && npm install && npm run dev
+
+# 5. Open http://localhost:6173, log in, configure AI Settings in the UI.
+
+# Optional — fast local AI: run Ollama natively (Metal GPU; the container is CPU-only on macOS)
+brew install --cask ollama
+ollama pull gemma2 && ollama pull nomic-embed-text
+#   → in AI Settings, set the Ollama URL to http://host.docker.internal:11434
+```
 
 ### Service URLs / ports
 
