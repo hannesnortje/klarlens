@@ -33,7 +33,9 @@ export class EmailList extends LitElement {
       flex-direction: column;
       height: 100%;
       background-color: var(--bg-app);
-      overflow: hidden;
+      /* Page scrolls on short windows; tall windows fit and show no scrollbar */
+      overflow-y: auto;
+      overflow-x: hidden;
       padding: 1.5rem;
     }
 
@@ -43,6 +45,9 @@ export class EmailList extends LitElement {
       gap: 1.5rem;
       flex-grow: 1;
       overflow: hidden;
+      /* Never squeezed below a usable height by the metrics block —
+         beyond this the page scrolls instead */
+      min-height: 480px;
       margin-top: 1rem;
     }
 
