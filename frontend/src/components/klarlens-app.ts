@@ -24,6 +24,8 @@ export class KlarlensApp extends LitElement {
   @state() private wsConnected = false;
   // Reflected so CSS can drop the dashboard grid on the login screen.
   @property({ type: Boolean, reflect: true }) authed = isAuthenticated();
+  // Mobile hamburger menu; reflected so CSS can show the dropdown panel.
+  @property({ type: Boolean, reflect: true, attribute: 'menu-open' }) menuOpen = false;
 
   private ws: WebSocket | null = null;
   private onAuthChanged = () => {
@@ -102,6 +104,41 @@ export class KlarlensApp extends LitElement {
       padding: 2px 6px;
       border-radius: 4px;
       border: 1px solid rgba(99, 102, 241, 0.3);
+    }
+
+    /* Fills the sidebar below the logo; on mobile it becomes the dropdown panel */
+    .sidebar-menu {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    /* Hamburger — mobile only */
+    .menu-toggle {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      width: 44px;
+      height: 44px;
+      background: none;
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-sm);
+      color: var(--color-text-light);
+      cursor: pointer;
+    }
+
+    .menu-toggle svg {
+      width: 22px;
+      height: 22px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+    }
+
+    .menu-toggle:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: 2px;
     }
 
     nav {
@@ -276,51 +313,51 @@ export class KlarlensApp extends LitElement {
         flex-direction: row;
         width: 100%;
         height: auto;
-        padding: 0.75rem 1rem;
+        padding: 0.6rem 1rem;
         border-right: none;
         border-bottom: 1px solid var(--border-color);
-        gap: 1rem;
         align-items: center;
+        /* anchor for the dropdown panel */
+        position: relative;
       }
-      /* The anonymous wrapper around logo + nav: lay it out as a shrinkable row
-         so the nav can scroll inside it instead of overflowing the viewport */
-      aside > div:first-of-type {
+      .sidebar-top {
         display: flex;
         align-items: center;
-        gap: 1rem;
-        flex: 1;
-        min-width: 0;
+        justify-content: space-between;
+        width: 100%;
       }
       .logo-container {
         margin-bottom: 0;
         padding-left: 0;
       }
-      .logo-text, .logo-badge {
+      .menu-toggle {
+        display: flex;
+      }
+      /* Closed: only the top bar shows. Open: full-width dropdown with every
+         nav item, the status indicators, and Sign out — nothing unreachable. */
+      .sidebar-menu {
         display: none;
       }
-      nav {
-        flex-direction: row;
-        overflow-x: auto;
-        white-space: nowrap;
-        gap: 0.25rem;
-        padding-bottom: 0;
-        width: auto;
-        flex-grow: 1;
-        margin-left: auto;
+      :host([menu-open]) .sidebar-menu {
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+        position: absolute;
+        top: 100%;
+        left: 0;
+        right: 0;
+        background-color: var(--bg-sidebar);
+        border-bottom: 1px solid var(--border-color);
+        box-shadow: var(--shadow-lg);
+        padding: 0.75rem 1rem 1rem;
+        z-index: 200;
+      }
+      :host([menu-open]) nav {
+        flex-grow: 0;
       }
       .nav-item {
-        width: auto;
-        padding: 0.6rem 0.75rem;
-        font-size: 0.8rem;
-        gap: 0.4rem;
-        flex-shrink: 0;
-      }
-      .nav-item svg {
-        width: 16px;
-        height: 16px;
-      }
-      .system-status {
-        display: none;
+        /* comfortable touch rows in the dropdown */
+        padding: 0.85rem 1rem;
       }
     }
   `;
@@ -348,6 +385,7 @@ export class KlarlensApp extends LitElement {
   }
 
   private handleLogout() {
+    this.menuOpen = false;
     logout();
   }
 
@@ -401,6 +439,7 @@ export class KlarlensApp extends LitElement {
   private setView(view: ViewName) {
     this.currentView = view;
     this.selectedEmailId = null;
+    this.menuOpen = false;
   }
 
   private get navItems(): { view: ViewName; label: string; icon: TemplateResult }[] {
@@ -481,7 +520,7 @@ export class KlarlensApp extends LitElement {
     }
     return html`
       <aside>
-        <div>
+        <div class="sidebar-top">
           <div class="logo-container">
             <svg class="logo-icon" viewBox="0 0 24 24">
               <circle cx="12" cy="12" r="9"></circle>
@@ -491,7 +530,27 @@ export class KlarlensApp extends LitElement {
             <span class="logo-text">klarlens</span>
             <span class="logo-badge">BI</span>
           </div>
+          <button
+            class="menu-toggle"
+            title="Open menu"
+            aria-label="Menu"
+            aria-expanded=${this.menuOpen ? 'true' : 'false'}
+            @click=${() => (this.menuOpen = !this.menuOpen)}
+          >
+            ${this.menuOpen
+              ? html`<svg viewBox="0 0 24 24" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>`
+              : html`<svg viewBox="0 0 24 24" aria-hidden="true">
+                  <line x1="3" y1="6" x2="21" y2="6"></line>
+                  <line x1="3" y1="12" x2="21" y2="12"></line>
+                  <line x1="3" y1="18" x2="21" y2="18"></line>
+                </svg>`}
+          </button>
+        </div>
 
+        <div class="sidebar-menu">
           <nav aria-label="Primary">
             ${this.navItems.map(
               (item) => html`
@@ -505,25 +564,25 @@ export class KlarlensApp extends LitElement {
               `,
             )}
           </nav>
-        </div>
 
-        <div class="system-status">
-          <div class="status-row">
-            <span class="status-indicator ${this.wsConnected ? 'online' : ''}"></span>
-            <span>Live Agent Sync: ${this.wsConnected ? 'Connected' : 'Offline'}</span>
+          <div class="system-status">
+            <div class="status-row">
+              <span class="status-indicator ${this.wsConnected ? 'online' : ''}"></span>
+              <span>Live Agent Sync: ${this.wsConnected ? 'Connected' : 'Offline'}</span>
+            </div>
+            <div class="status-row">
+              <span class="status-indicator online"></span>
+              <span>PII Scrubbing: Active</span>
+            </div>
+            <button class="logout-btn" title="Sign out of the dashboard" @click=${this.handleLogout} aria-label="Sign out">
+              <svg viewBox="0 0 24 24">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                <polyline points="16 17 21 12 16 7"></polyline>
+                <line x1="21" y1="12" x2="9" y2="12"></line>
+              </svg>
+              Sign out
+            </button>
           </div>
-          <div class="status-row">
-            <span class="status-indicator online"></span>
-            <span>PII Scrubbing: Active</span>
-          </div>
-          <button class="logout-btn" title="Sign out of the dashboard" @click=${this.handleLogout} aria-label="Sign out">
-            <svg viewBox="0 0 24 24">
-              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-              <polyline points="16 17 21 12 16 7"></polyline>
-              <line x1="21" y1="12" x2="9" y2="12"></line>
-            </svg>
-            Sign out
-          </button>
         </div>
       </aside>
 
