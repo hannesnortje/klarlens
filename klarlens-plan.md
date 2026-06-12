@@ -2,7 +2,20 @@
 
 **A privacy-first BI platform with selectable data sovereignty — first data source: email intelligence.**
 
-klarlens is a business-intelligence platform. Data of any kind lands in a raw lake, a transformation layer refines the relevant parts into a query-ready pool, and a dashboard presents metrics, perspectives, and an LLM chat over the data. The **first data source** is email: it scans thousands of emails, evaluates them with an LLM (online via Gemini, local-only, or hybrid — the operator's choice), and surfaces business-opportunity potential. The platform is built so the immediate internal need (triage an 11,000+ email backlog) is delivered early and standalone, while the BI layering grows around it toward a sellable, DSGVO-compliant product.
+klarlens is a business-intelligence platform. Data of any kind lands in a raw lake, a transformation layer refines the relevant parts into a query-ready pool, and a dashboard presents metrics, perspectives, and an LLM chat over the data. The **first data source** is email: it scans thousands of emails, evaluates them with an LLM (online via Gemini or Claude, local-only, or hybrid — the operator's choice), and surfaces business-opportunity potential. The platform is built so the immediate internal need (triage an 11,000+ email backlog) is delivered early and standalone, while the BI layering grows around it toward a sellable, DSGVO-compliant product.
+
+---
+
+## 0. Implementation Status (2026-06)
+
+This document is the original design vision. It remains the guiding architecture; this section records where the built product has advanced past or deviated from the plan. Where they conflict, this section wins.
+
+**Built and working:** Phases 1–3 in §13 (email triage, BI dashboard, chat-with-data incl. text-to-SQL analytics). Beyond the original plan: a second data source (**CRM Leads**) is live, proving the source-agnostic pool early; an **AI Settings** dashboard area configures the LLM mode/provider/model and API keys at **runtime** (DB-stored, encrypted, hot-reloaded) rather than by static config; the **Claude** provider is implemented alongside Gemini; an **Import History** backfill (batched, cancellable, deferred-AI) handles full mailboxes; the UI is responsive (mobile hamburger menu); and `./setup.sh` brings up the whole containerized stack in one command.
+
+**Deviations from this document:**
+- **MinIO removed.** The plan provisions MinIO for large-attachment object storage (§3.3, §3.4, §12, §14, Phase 1). Attachment-to-object-store was never implemented and MinIO has been removed as unused. If it's needed later it returns behind the `IngestionStore` interface (§3.2) — the design hook is intact.
+- **PII NER models.** §8 specifies the spaCy `_lg` models; the deployed default is the `_md` models (configurable up to `_lg`), and entity coverage was widened beyond the original list (now also IBANs, street addresses/postcodes, and German VAT IDs).
+- **LLM provider selection** is a runtime dashboard setting (AI Settings), not the "one-line config change" of §7. Claude uses local Ollama for embeddings (Anthropic has no embeddings API).
 
 ---
 
@@ -68,9 +81,11 @@ Raw landing sits behind an `IngestionStore` interface so "raw → Postgres JSONB
 
 **When to physically split the lake (not yet):** very high volume; raw-ingestion vs. analytical-query loads contending for resources; or genuinely unstructured blobs. At that point graduate to object-store + Parquet, or a document store, behind the same interface.
 
-### 3.3 Large binaries → object storage now
+### 3.3 Large binaries → object storage (deferred — see §0)
 
-Even today, don't stuff multi-MB attachments into JSONB. Store email body + metadata in Postgres; put large attachments in **object storage (MinIO on the cluster)** with a reference. A small split that pays off immediately and pre-shapes the eventual object-store lake.
+> **Superseded:** attachment-to-object-store was never implemented and MinIO has been removed. Email body + metadata live in Postgres today; large attachments are not split out yet. When that need arrives, the split returns behind the `IngestionStore` interface (§3.2).
+
+Original intent: don't stuff multi-MB attachments into JSONB. Store email body + metadata in Postgres; put large attachments in object storage with a reference — a small split that pre-shapes the eventual object-store lake.
 
 ### 3.4 What's stored
 
@@ -161,7 +176,7 @@ A first-class component between the pipeline and any **external** provider — t
 - **You can't be anonymous to the provider** — any cloud API call needs a key tied to billing. There is no anonymous Gemini/Claude/OpenAI access.
 - **Reversible Anonymization:** A local pass pseudonymizes/tokenizes names, addresses, emails, phone numbers using Microsoft Presidio and caches/stores this mapping in an encrypted local database table `pii_mappings`. Scrubbed text goes out (e.g. `[PERSON_1] asked [COMPANY_2] about a project`).
 - **Response Re-hydration:** Once the cloud LLM returns a structured response using anonymized placeholders (e.g., `suggested_action`: `Reply to [PERSON_1]`), the response is mapped back (re-hydrated) locally before being written to the SQL pool.
-- **Language Models:** Uses spaCy pipelines for German (`de_core_news_lg`) and English (`en_core_web_lg`) to ensure robust cross-lingual Named Entity Recognition (NER).
+- **Language Models:** Uses spaCy pipelines for German and English to ensure robust cross-lingual Named Entity Recognition (NER). The deployed default is the medium models (`de_core_news_md` / `en_core_web_md`), configurable up to `_lg` for maximum recall. Coverage includes persons, emails, phone numbers, IBANs, street addresses/postcodes, and German VAT IDs.
 
 | Mode | Provider sees | DSGVO posture |
 |------|---------------|----------------|
@@ -276,7 +291,8 @@ klarlens/                   # github.com/klarlens
 │   ├── src/components/
 │   ├── src/api/            # generated REST types + fetch client + WS client
 │   └── src/store/
-└── docker-compose.yml      # postgres+pgvector, minio, redis, backend, worker, frontend
+└── docker-compose.yml      # postgres+pgvector, redis, ollama, backend, worker, frontend (nginx)
+                            # + setup.sh one-command installer; see §0 (MinIO removed)
 ```
 
 > **Implementation note:** the pool's typed/pgvector models are defined in `backend/lake/models.py`
@@ -328,7 +344,7 @@ Triage ships first; BI layering grows around it. Each phase is usable on its own
 ## 14. Decisions
 
 - **Product shape → general BI platform from the ground up.** Email is the first data source + first dashboard section; lake/pool/metrics/dashboard are source-agnostic.
-- **Storage → lake (`raw` JSONB) + pool (`pool` relational + pgvector) in one Postgres**, behind an `IngestionStore` interface; large binaries in MinIO. Physically separate lake only later, no rewrite.
+- **Storage → lake (`raw` JSONB) + pool (`pool` relational + pgvector) in one Postgres**, behind an `IngestionStore` interface. (Originally also MinIO for large binaries; removed — see §0.) Physically separate lake only later, no rewrite.
 - **Pool is partitioned by source; lake is shared.** Email data is email data (`pool.email.*`). Each dashboard section is bound to one source partition; its metrics and chat operate only within that scope.
 - **Email-section chat → email records only.** A whole-pool / cross-source chat is a separate future section, explicitly not built now.
 - **Email section shows → opportunity metrics & trends + category/volume analytics + chat.** (All three selected.)

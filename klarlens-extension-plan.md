@@ -4,10 +4,20 @@ This extension plan structures the next phase of development for **klarlens**, t
 
 ---
 
+## Status (2026-06)
+
+- **Milestone 1 — Real Mailbox Ingestion: ✅ Delivered.** Gmail API (OAuth2/PKCE) and Apple Mail connectors, IMAP, and the Data Sources dashboard are built, plus an **Import History** full-mailbox backfill (batched, deduplicated, cancellable, with optional deferred AI processing) that went beyond the original scope.
+- **Milestone 2 — Conversational BI (Text-to-SQL): ✅ Delivered.** The chat has both a RAG retrieval branch and a sandboxed read-only text-to-SQL analytics branch that renders live charts/tables; PII is pseudonymised on every cloud path.
+- **Milestone 3 — Production Deployment: ◻ Pending.** Not started. A single-machine path now exists (`./setup.sh` brings up the full containerized stack — see README), which covers the Mac Studio target; the Pulumi/Talos Kubernetes work below remains future.
+
+Beyond these milestones, the product also gained an **AI Settings** dashboard area (runtime, DB-stored LLM provider/model/API-key configuration with a Claude provider added alongside Gemini) and a responsive/mobile UI. **MinIO was removed** (it was unused); the deployment notes below that reference it are superseded.
+
+---
+
 ## Roadmap Overview
 
 ```
- MILESTONE 1                      MILESTONE 2                    MILESTONE 3
+ MILESTONE 1  ✅                  MILESTONE 2  ✅                MILESTONE 3  ◻
 ┌─────────────────────────┐      ┌────────────────────────┐     ┌────────────────────────┐
 │ Real Mailbox Ingestion  │ ───► │   Conversational BI    │───► │  Production Deploy     │
 │  ▸ Gmail API (OAuth2)   │      │   ▸ Text-to-SQL Agent  │     │  ▸ Pulumi IaC          │
@@ -18,7 +28,7 @@ This extension plan structures the next phase of development for **klarlens**, t
 
 ---
 
-## Milestone 1: Real Mailbox Ingestion (Testing with Your Mailbox)
+## Milestone 1: Real Mailbox Ingestion (Testing with Your Mailbox) — ✅ Delivered
 
 Currently, we have a prototype IMAP connector. To test with large, real-world personal mailboxes without throttling or MFA lockout, we will build native Gmail API and local directory connectors.
 
@@ -28,7 +38,7 @@ Currently, we have a prototype IMAP connector. To test with large, real-world pe
   * Store credentials (access tokens + refresh tokens) securely in the PostgreSQL `pool` schema, associated with the source configuration.
   * API Endpoint: `/api/v1/sources/google/authorize` and `/api/v1/sources/google/callback` to handle redirects.
 * **Connector Implementation:**
-  * Build `GmailAPIConnector(EmailConnector)` in [connector.py](file:///media/hannesn/storage/Code/CeruleanCircle/klarlens/backend/sources/connector.py).
+  * Build `GmailAPIConnector(EmailConnector)` in `backend/sources/connector.py`.
   * Use Gmail's history API or incremental timestamp queries (`q=after:YYYY/MM/DD`) to fetch new emails efficiently.
   * Support paging to handle thousands of historical messages in background worker chunks.
 
@@ -45,7 +55,7 @@ Currently, we have a prototype IMAP connector. To test with large, real-world pe
 
 ---
 
-## Milestone 2: Conversational BI via Text-to-SQL
+## Milestone 2: Conversational BI via Text-to-SQL — ✅ Delivered
 
 Currently, our chat interface operates as a RAG (Retrieval-Augmented Generation) document search. We will add a **Text-to-SQL** engine so users can ask statistical and trend-based questions over their curated data pool.
 
@@ -70,9 +80,11 @@ Currently, our chat interface operates as a RAG (Retrieval-Augmented Generation)
 
 ---
 
-## Milestone 3: Production Deployment (Talos Linux & Pulumi)
+## Milestone 3: Production Deployment (Talos Linux & Pulumi) — ◻ Pending
 
-Once the system works perfectly on real datasets and possesses advanced conversational features, we will packages the entire stack for reliable, sovereign production hosting.
+Once the system works perfectly on real datasets and possesses advanced conversational features, we will package the entire stack for reliable, sovereign production hosting.
+
+> **Single-machine path already exists:** `./setup.sh` builds and starts the full containerized stack (database, Redis, Ollama, backend, worker, nginx frontend) and generates secrets — enough for the Mac Studio target. The Kubernetes/IaC work below is for multi-node, managed hosting.
 
 ### 3.1 Pulumi Infrastructure-as-Code (IaC)
 * Define the infrastructure components in Python or TypeScript using Pulumi.
@@ -80,7 +92,7 @@ Once the system works perfectly on real datasets and possesses advanced conversa
 * Provisioning of:
   * Virtual networks and security group rules.
   * PostgreSQL databases with pgvector extension enabled.
-  * Persistent storage volumes for MinIO attachments and Redis queues.
+  * Persistent storage volumes for Postgres data and Redis queues. (MinIO was removed; if large-attachment object storage is reintroduced later it returns behind the `IngestionStore` interface.)
 
 ### 3.2 Talos Linux Configurations
 * Talos Linux is a modern, API-managed, security-focused Linux distribution built specifically to run Kubernetes with zero SSH access.
