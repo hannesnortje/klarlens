@@ -13,6 +13,7 @@ from api.router_rubrics import router as rubrics_router
 from api.router_jobs import router as jobs_router
 from api.websocket import router as ws_router, listen_to_redis_pubsub
 from api.router_metrics import router as metrics_router
+from api.router_settings import router as settings_router
 from api.router_crm import router as crm_router
 from api.router_sources import router as sources_router
 
@@ -67,6 +68,7 @@ app.include_router(jobs_router, prefix="/api/v1", dependencies=protected)
 app.include_router(metrics_router, prefix="/api/v1", dependencies=protected)
 app.include_router(crm_router, prefix="/api/v1", dependencies=protected)
 app.include_router(sources_router, prefix="/api/v1")
+app.include_router(settings_router, prefix="/api/v1")
 
 # Register WebSockets Router (auth handshake performed inside each endpoint)
 app.include_router(ws_router)

@@ -139,13 +139,21 @@ cd frontend && npm test
 
 ## Data sovereignty / LLM modes
 
-Set `LLM_MODE` in `.env`:
+Configure at runtime in the dashboard's **AI Settings** view (mode, cloud
+provider, models, API keys — keys stored encrypted, changes hot-reload without
+restarts). `.env` values act only as developer defaults underneath.
 
-| Mode     | Embeddings | Evaluation | Privacy posture                     |
-|----------|------------|------------|-------------------------------------|
-| `online` | Gemini     | Gemini     | PII scrubbed before leaving the box |
-| `local`  | Ollama     | Ollama     | Nothing leaves the machine          |
-| `hybrid` | Ollama     | Gemini     | Local embeddings, cloud evaluation  |
+| Mode     | Provider   | Embeddings | Evaluation/Chat | Privacy posture                     |
+|----------|------------|------------|-----------------|-------------------------------------|
+| `online` | Gemini     | Gemini     | Gemini          | PII scrubbed before leaving the box |
+| `online` | Claude     | Ollama     | Claude          | PII scrubbed; only Anthropic receives data (no embeddings API → local) |
+| `hybrid` | Gemini/Claude | Ollama  | cloud vendor    | Local embeddings, cloud evaluation  |
+| `local`  | —          | Ollama     | Ollama          | Nothing leaves the machine          |
+
+Claude uses the official Anthropic SDK (default model `claude-haiku-4-5`);
+production use requires Anthropic's commercial terms/DPA, same legal scaffolding
+as for Google. The Anthropic key can only be set in the dashboard — there is
+deliberately no environment fallback.
 
 PII is pseudonymized via Microsoft Presidio (EN/DE) and re-hydrated locally; the token mapping and stored credentials are AES-encrypted at rest.
 

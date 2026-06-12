@@ -216,3 +216,17 @@ class DataSourceConfig(Base):
     is_active = Column(Boolean, nullable=False, default=True)
     last_sync_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
+
+
+class AppSetting(Base):
+    """
+    Pool Layer: Runtime application settings managed via the dashboard
+    (e.g. the "llm" row: mode, provider, models, encrypted API keys).
+    Secrets inside `value` are encrypted with gateway.crypto before storage.
+    """
+    __tablename__ = "app_settings"
+    __table_args__ = {"schema": POOL_SCHEMA}
+
+    key = Column(String(100), primary_key=True)
+    value = Column(JSONB, nullable=False, default=dict)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())

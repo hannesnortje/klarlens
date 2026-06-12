@@ -1,4 +1,5 @@
 import abc
+import asyncio
 import logging
 import os
 import random
@@ -7,8 +8,17 @@ from google import genai
 from google.genai import types
 
 from api.schemas import StageBEvaluation
+from providers import runtime_config
 
 logger = logging.getLogger(__name__)
+
+# Demo answer streamed by cloud providers when no API key is configured
+SIMULATED_CHAT_RESPONSE = (
+    "Based on the emails in your active inbox, I have identified several prospective projects. "
+    "[1] Alice Mueller (Mueller Logistics) is looking for a quote to build an iOS and Android delivery app. "
+    "[2] Sarah Connor (Connor Fitness) also requested a call to discuss building a new eCommerce shopify webstore. "
+    "Both of these present high-urgency business opportunities."
+)
 
 
 def rule_based_evaluation(email_body: str) -> StageBEvaluation:
@@ -84,17 +94,17 @@ class GeminiProvider(LLMProvider):
     """
     Gemini API implementation using the google-genai SDK.
     """
-    def __init__(self, model_name: str = "gemini-2.5-flash", embedding_model: str = "gemini-embedding-2"):
+    def __init__(self, model_name: str = "gemini-2.5-flash", embedding_model: str = "gemini-embedding-2",
+                 api_key: Optional[str] = None):
         self.model_name = model_name
         self.embedding_model = embedding_model
-        
-        # genai.Client picks up GEMINI_API_KEY from environment automatically
-        api_key = os.getenv("GEMINI_API_KEY")
+
+        api_key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY")
         if not api_key or api_key == "your-gemini-api-key-here":
-            logger.warning("GEMINI_API_KEY not set. GeminiProvider will run in simulation mode.")
+            logger.warning("Gemini API key not configured. GeminiProvider will run in simulation mode.")
             self.client = None
         else:
-            self.client = genai.Client()
+            self.client = genai.Client(api_key=api_key)
 
     async def get_embedding(self, text: str) -> List[float]:
         """
@@ -175,16 +185,8 @@ Analyze the email carefully and output your evaluation matching the requested JS
         import asyncio
 
         if not self.client:
-            # Simulation Chat response stream
-            sim_response = (
-                "Based on the emails in your active inbox, I have identified several prospective projects. "
-                "[1] Alice Mueller (Mueller Logistics) is looking for a quote to build an iOS and Android delivery app. "
-                "[2] Sarah Connor (Connor Fitness) also requested a call to discuss building a new eCommerce shopify webstore. "
-                "Both of these present high-urgency business opportunities."
-            )
-            
-            # Yield tokens word-by-word
-            for word in sim_response.split(" "):
+            # Simulation Chat response stream — yield tokens word-by-word
+            for word in SIMULATED_CHAT_RESPONSE.split(" "):
                 yield word + " "
                 await asyncio.sleep(0.06)
             return
@@ -244,13 +246,19 @@ class OllamaProvider(LLMProvider):
     """
     Ollama Provider running models locally on the machine.
     """
+    def __init__(self, ollama_url: Optional[str] = None, model: Optional[str] = None,
+                 embedding_model: Optional[str] = None):
+        self.ollama_url = (ollama_url or os.getenv("OLLAMA_URL", "http://ollama:11434")).rstrip("/")
+        self.model = model or os.getenv("LOCAL_MODEL", "gemma2")
+        self.embedding_model = embedding_model or os.getenv("LOCAL_EMBEDDING_MODEL", "all-minilm")
+
     async def get_embedding(self, text: str) -> List[float]:
         if not text.strip():
             return [0.0] * 384
-        
-        model = os.getenv("LOCAL_EMBEDDING_MODEL", "all-minilm")
-        ollama_url = os.getenv("OLLAMA_URL", "http://ollama:11434").rstrip("/")
-        
+
+        model = self.embedding_model
+        ollama_url = self.ollama_url
+
         try:
             import httpx
             async with httpx.AsyncClient(timeout=10.0) as client:
@@ -273,9 +281,9 @@ class OllamaProvider(LLMProvider):
         return [random.uniform(-0.1, 0.1) for _ in range(384)]
 
     async def evaluate_email(self, email_body: str, rubric_prompt: str) -> StageBEvaluation:
-        model = os.getenv("LOCAL_MODEL", "gemma2")
-        ollama_url = os.getenv("OLLAMA_URL", "http://ollama:11434").rstrip("/")
-        
+        model = self.model
+        ollama_url = self.ollama_url
+
         prompt = f"""
         Evaluate the following email against the business rubric and return a JSON object.
         
@@ -330,9 +338,9 @@ class OllamaProvider(LLMProvider):
         return rule_based_evaluation(email_body)
 
     async def chat_stream(self, prompt: str):
-        model = os.getenv("LOCAL_MODEL", "gemma2")
-        ollama_url = os.getenv("OLLAMA_URL", "http://ollama:11434").rstrip("/")
-        
+        model = self.model
+        ollama_url = self.ollama_url
+
         try:
             import httpx
             import json
@@ -360,9 +368,9 @@ class OllamaProvider(LLMProvider):
 
     async def generate_text(self, prompt: str) -> str:
         """Generate text from a prompt using Ollama."""
-        model = os.getenv("LOCAL_MODEL", "gemma2")
-        ollama_url = os.getenv("OLLAMA_URL", "http://ollama:11434").rstrip("/")
-        
+        model = self.model
+        ollama_url = self.ollama_url
+
         try:
             import httpx
             async with httpx.AsyncClient(timeout=45.0) as client:
@@ -381,14 +389,108 @@ class OllamaProvider(LLMProvider):
         return ""
 
 
+class ClaudeProvider(LLMProvider):
+    """
+    Anthropic Claude implementation (official `anthropic` SDK).
+
+    Anthropic offers no embeddings API, so embeddings are delegated to an
+    injected embedder (local Ollama by default) — with Claude selected, the
+    only external recipient of (pseudonymised) text is Anthropic.
+
+    The API key must be passed explicitly (dashboard-managed settings); the
+    SDK's implicit ANTHROPIC_API_KEY env pickup is deliberately not used so a
+    development shell's Claude Code credential can never be billed silently.
+    """
+    def __init__(self, api_key: str = "", model: str = "claude-haiku-4-5",
+                 embedder: Optional[LLMProvider] = None):
+        self.model = model
+        self.embedder = embedder or OllamaProvider()
+
+        if not api_key:
+            logger.warning("Anthropic API key not configured. ClaudeProvider will run in simulation mode.")
+            self.client = None
+        else:
+            from anthropic import AsyncAnthropic
+            self.client = AsyncAnthropic(api_key=api_key)
+
+    async def get_embedding(self, text: str) -> List[float]:
+        return await self.embedder.get_embedding(text)
+
+    async def evaluate_email(self, email_body: str, rubric_prompt: str) -> StageBEvaluation:
+        if not self.client:
+            return rule_based_evaluation(email_body)
+
+        prompt = f"""
+You are an expert business intelligence assistant. Your task is to evaluate the following email against the provided business rubric.
+
+### BUSINESS RUBRIC:
+{rubric_prompt}
+
+### EMAIL TO EVALUATE:
+{email_body}
+
+Analyze the email carefully and output your evaluation matching the requested JSON structure.
+"""
+        try:
+            response = await self.client.messages.parse(
+                model=self.model,
+                max_tokens=2048,
+                messages=[{"role": "user", "content": prompt}],
+                output_format=StageBEvaluation,
+            )
+            if response.parsed_output is not None:
+                return response.parsed_output
+            logger.warning("[Claude] evaluate_email returned no parsed output. Falling back to rule-based evaluation.")
+        except Exception as e:
+            logger.warning("[Claude] Triage evaluation failed: %s. Falling back to rule-based evaluation.", e)
+
+        return rule_based_evaluation(email_body)
+
+    async def chat_stream(self, prompt: str):
+        if not self.client:
+            for word in SIMULATED_CHAT_RESPONSE.split(" "):
+                yield word + " "
+                await asyncio.sleep(0.06)
+            return
+
+        try:
+            async with self.client.messages.stream(
+                model=self.model,
+                max_tokens=2048,
+                messages=[{"role": "user", "content": prompt}],
+            ) as stream:
+                async for text in stream.text_stream:
+                    yield text
+        except Exception as e:
+            logger.warning("[Claude] Chat stream failed: %s. Falling back to mock stream.", e)
+            for word in "The Claude chat service is currently unavailable.".split(" "):
+                yield word + " "
+                await asyncio.sleep(0.02)
+
+    async def generate_text(self, prompt: str) -> str:
+        if not self.client:
+            return ""
+
+        try:
+            response = await self.client.messages.create(
+                model=self.model,
+                max_tokens=2048,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            return next((b.text for b in response.content if b.type == "text"), "")
+        except Exception as e:
+            logger.warning("[Claude] generate_text failed: %s", e)
+            return ""
+
+
 class HybridProvider(LLMProvider):
     """
     Hybrid Sovereignty Provider: routes embeddings locally via Ollama,
-    and runs evaluations and chat streams online via Gemini.
+    and runs evaluations and chat streams online (Gemini or Claude).
     """
-    def __init__(self):
-        self.local = OllamaProvider()
-        self.online = GeminiProvider()
+    def __init__(self, online: Optional[LLMProvider] = None, local: Optional[LLMProvider] = None):
+        self.local = local or OllamaProvider()
+        self.online = online or GeminiProvider()
 
     async def get_embedding(self, text: str) -> List[float]:
         return await self.local.get_embedding(text)
@@ -405,30 +507,87 @@ class HybridProvider(LLMProvider):
 
 
 def get_llm_mode() -> str:
-    """Read and validate the LLM mode from environment."""
-    mode = os.getenv("LLM_MODE", "online").lower().strip()
-    if mode not in ["online", "local", "hybrid"]:
-        return "online"
-    return mode
+    """Effective LLM mode: dashboard settings merged over environment defaults.
+
+    Sync — uses the runtime-config cache, refreshed by any provider call
+    (so callers like the websocket handler can stay synchronous).
+    """
+    return runtime_config.effective_llm_config()["llm_mode"]
+
+
+def _build_provider(cfg: dict) -> LLMProvider:
+    """Construct the concrete provider tree for an effective config snapshot."""
+    ollama = OllamaProvider(
+        ollama_url=cfg["ollama_url"],
+        model=cfg["local_model"],
+        embedding_model=cfg["local_embedding_model"],
+    )
+
+    if cfg["llm_mode"] == "local":
+        logger.info("LLM provider resolved: Local-Only (Ollama, model=%s)", cfg["local_model"])
+        return ollama
+
+    if cfg["llm_provider"] == "claude":
+        online: LLMProvider = ClaudeProvider(
+            api_key=cfg["anthropic_api_key"],
+            model=cfg["claude_model"],
+            embedder=ollama,  # Anthropic has no embeddings API
+        )
+        vendor = f"Claude ({cfg['claude_model']}) + local embeddings"
+    else:
+        online = GeminiProvider(
+            model_name=cfg["gemini_model"],
+            api_key=cfg["gemini_api_key"],
+        )
+        vendor = f"Gemini ({cfg['gemini_model']})"
+
+    if cfg["llm_mode"] == "hybrid":
+        logger.info("LLM provider resolved: Hybrid (Ollama embeddings + %s)", vendor)
+        return HybridProvider(online=online, local=ollama)
+
+    logger.info("LLM provider resolved: Online (%s)", vendor)
+    return online
+
+
+class RuntimeLLMProvider(LLMProvider):
+    """Stable proxy that resolves the concrete provider from the runtime
+    settings on every call. Module-level `llm_provider` imports keep working,
+    while dashboard changes take effect without restarts (immediately in the
+    writing process, within the TTL elsewhere)."""
+
+    def __init__(self):
+        self._snapshot = None
+        self._provider: Optional[LLMProvider] = None
+
+    async def _resolve(self) -> LLMProvider:
+        await runtime_config.refresh_overrides()
+        cfg = runtime_config.effective_llm_config()
+        snapshot = tuple(sorted(cfg.items()))
+        if snapshot != self._snapshot:
+            self._provider = _build_provider(cfg)
+            self._snapshot = snapshot
+        return self._provider
+
+    async def get_embedding(self, text: str) -> List[float]:
+        return await (await self._resolve()).get_embedding(text)
+
+    async def evaluate_email(self, email_body: str, rubric_prompt: str) -> StageBEvaluation:
+        return await (await self._resolve()).evaluate_email(email_body, rubric_prompt)
+
+    async def chat_stream(self, prompt: str):
+        provider = await self._resolve()
+        async for token in provider.chat_stream(prompt):
+            yield token
+
+    async def generate_text(self, prompt: str) -> str:
+        return await (await self._resolve()).generate_text(prompt)
 
 
 _cached_provider = None
 
 def get_llm_provider() -> LLMProvider:
-    """Resolve and cache the appropriate LLM provider based on LLM_MODE."""
+    """Return the process-wide runtime-resolving provider proxy."""
     global _cached_provider
-    if _cached_provider is not None:
-        return _cached_provider
-
-    mode = get_llm_mode()
-    if mode == "local":
-        logger.info("Initialized Local-Only LLM Provider (Ollama)")
-        _cached_provider = OllamaProvider()
-    elif mode == "hybrid":
-        logger.info("Initialized Hybrid LLM Provider (Ollama Embeddings + Gemini Cloud Triage)")
-        _cached_provider = HybridProvider()
-    else:
-        logger.info("Initialized Online-Only LLM Provider (Gemini)")
-        _cached_provider = GeminiProvider()
-        
+    if _cached_provider is None:
+        _cached_provider = RuntimeLLMProvider()
     return _cached_provider
