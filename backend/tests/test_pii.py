@@ -141,3 +141,54 @@ async def test_rehydrate_stream_handles_split_tokens():
     assert "".join(out) == "Hello John Doe, see [1] for details [PERSO"
     # No emitted piece ever contained a complete un-rehydrated token
     assert all("[PERSON_1]" not in piece for piece in out)
+
+
+@pytest.mark.asyncio
+async def test_expanded_entity_coverage_german_business_mail(db_session):
+    """Coverage expansion: IBANs, street addresses, postcode+city pairs and
+    German VAT IDs must no longer pass through to the LLM. These recognizers
+    are deterministic (checksum/regex), so asserts are strict; NER-based
+    LOCATION/ORGANIZATION are model-dependent and not strictly asserted."""
+    from datetime import datetime
+    from lake.models import Email
+
+    gateway = PIIGateway()
+    email_id = uuid.uuid4()
+    db_session.add(Email(
+        id=email_id,
+        thread_id="t-coverage-1",
+        subject="Rechnungsdaten",
+        sender="buchhaltung@firma.de",
+        recipients=[],
+        sent_at=datetime.utcnow(),
+        cleaned_body="x"
+    ))
+    await db_session.flush()
+
+    raw_text = (
+        "Sehr geehrte Damen und Herren,\n"
+        "bitte überweisen Sie den Betrag auf IBAN DE89 3704 0044 0532 0130 00.\n"
+        "Unsere Adresse: Maximilianstraße 14, 80539 München.\n"
+        "USt-IdNr: DE123456789.\n"
+        "Mit freundlichen Grüßen"
+    )
+
+    masked = await gateway.anonymize(raw_text, email_id, db_session)
+
+    # Deterministic recognizers: IBAN (checksum), address + VAT (regex)
+    assert "DE89 3704 0044 0532 0130 00" not in masked
+    assert "[IBAN_1]" in masked
+    assert "Maximilianstraße 14" not in masked
+    assert "80539 München" not in masked
+    assert "[ADDR_" in masked
+    assert "DE123456789" not in masked
+    assert "[TAXID_1]" in masked
+
+    # Greetings must NOT be tagged as persons (the old _sm false positive,
+    # now also guarded by the salutation denylist)
+    assert "Damen und Herren" in masked
+    assert "Mit freundlichen Grüßen" in masked
+
+    # Full roundtrip restores the original text exactly
+    restored = await gateway.deanonymize(masked, email_id, db_session)
+    assert restored == raw_text

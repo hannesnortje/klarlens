@@ -55,6 +55,12 @@ class Settings(BaseSettings):
     admin_email: str = "admin@klarlens.local"
     admin_password: str = ""
 
+    # --- PII anonymisation (Presidio / spaCy NER models) ---
+    # Medium models by default; switch to *_lg for maximum recall if the
+    # deployment machine has the RAM (~1.2 GB extra).
+    pii_model_en: str = "en_core_web_md"
+    pii_model_de: str = "de_core_news_md"
+
     # --- LLM / data sovereignty ---
     llm_mode: str = "online"  # online | local | hybrid
     gemini_api_key: str = ""

@@ -15,8 +15,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Download spaCy language models for multilingual PII NER scanning
 # (using lightweight 'sm' models for faster image build and startup, swap to 'lg' in prod if required)
-RUN python -m spacy download de_core_news_sm
-RUN python -m spacy download en_core_web_sm
+RUN python -m spacy download de_core_news_md
+RUN python -m spacy download en_core_web_md
 
 # Copy the rest of the backend code
 COPY . .

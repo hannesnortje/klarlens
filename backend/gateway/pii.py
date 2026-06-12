@@ -4,29 +4,93 @@ import logging
 from typing import AsyncIterator, List, Dict, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from presidio_analyzer import AnalyzerEngine, RecognizerResult
+from presidio_analyzer import AnalyzerEngine, RecognizerResult, PatternRecognizer, Pattern
+
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 
+from config import settings
 from lake.models import PIIMapping, CRMPIIMapping
 from gateway.crypto import encrypt_str, decrypt_str
 
 logger = logging.getLogger(__name__)
 
-# Configure Presidio to use downloaded small models
+# Configure Presidio's spaCy models from settings (md default, lg optional)
 PRESIDIO_CONFIG = {
     "nlp_engine_name": "spacy",
     "models": [
-        {"lang_code": "en", "model_name": "en_core_web_sm"},
-        {"lang_code": "de", "model_name": "de_core_news_sm"}
+        {"lang_code": "en", "model_name": settings.pii_model_en},
+        {"lang_code": "de", "model_name": settings.pii_model_de}
     ]
 }
 
-# Entity type -> friendly token label
+# Entities requested from the analyzer. PERSON/EMAIL/PHONE are NER+pattern
+# based; IBAN_CODE is Presidio's built-in checksum-validated recognizer;
+# LOCATION/ORGANIZATION come from spaCy NER; ADDRESS/TAX_ID are the custom
+# German pattern recognizers registered below.
+TARGET_ENTITIES = [
+    "PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER",
+    "IBAN_CODE", "LOCATION", "ORGANIZATION",
+    "ADDRESS", "TAX_ID",
+]
+
+# German salutation/closing phrases the NER models persistently mistake for
+# person names; they are never identifying, so masking them only adds noise.
+PERSON_DENYLIST = {
+    "damen und herren",
+    "damen", "herren",
+    "sehr geehrte", "sehr geehrter", "sehr geehrte damen und herren",
+    "grüßen", "freundlichen grüßen", "mit freundlichen grüßen",
+    "liebe grüße", "viele grüße", "beste grüße",
+}
+
+# Entity type -> friendly token label (kept short so [LABEL_n] tokens stay
+# within the streaming rehydrator's partial-token window)
 LABEL_MAP = {
     "PERSON": "PERSON",
     "EMAIL_ADDRESS": "EMAIL",
-    "PHONE_NUMBER": "PHONE"
+    "PHONE_NUMBER": "PHONE",
+    "IBAN_CODE": "IBAN",
+    "LOCATION": "LOC",
+    "ORGANIZATION": "ORG",
+    "ADDRESS": "ADDR",
+    "TAX_ID": "TAXID",
 }
+
+
+def _build_custom_recognizers() -> List[PatternRecognizer]:
+    """Deterministic pattern recognizers for German business-mail PII that
+    spaCy NER does not cover: street addresses, postcode+city pairs, VAT IDs."""
+    street_pattern = Pattern(
+        name="de_street_address",
+        regex=r"\b[A-ZÄÖÜ][\wäöüß\-]*(?:straße|strasse|str\.|weg|platz|allee|gasse|ring|damm|ufer)\s*\d+\s?[a-zA-Z]?\b",
+        score=0.85,
+    )
+    postcode_city_pattern = Pattern(
+        name="de_postcode_city",
+        regex=r"\b\d{5}\s+[A-ZÄÖÜ][\wäöüß\-]+\b",
+        score=0.7,
+    )
+    vat_pattern = Pattern(
+        name="de_vat_id",
+        regex=r"\bDE\s?\d{9}\b",
+        score=0.9,
+    )
+
+    recognizers = []
+    for lang in ("de", "en"):  # business mail mixes languages; register for both passes
+        recognizers.append(PatternRecognizer(
+            supported_entity="ADDRESS",
+            name=f"de_address_recognizer_{lang}",
+            patterns=[street_pattern, postcode_city_pattern],
+            supported_language=lang,
+        ))
+        recognizers.append(PatternRecognizer(
+            supported_entity="TAX_ID",
+            name=f"de_vat_recognizer_{lang}",
+            patterns=[vat_pattern],
+            supported_language=lang,
+        ))
+    return recognizers
 
 class PIIGateway:
     """
@@ -42,10 +106,20 @@ class PIIGateway:
             provider = NlpEngineProvider(nlp_configuration=PRESIDIO_CONFIG)
             nlp_engine = provider.create_engine()
             self.analyzer = AnalyzerEngine(nlp_engine=nlp_engine, supported_languages=["en", "de"])
-            logger.info("Presidio Analyzer loaded with English and German models.")
+            logger.info(
+                "Presidio Analyzer loaded with models %s / %s.",
+                settings.pii_model_en, settings.pii_model_de,
+            )
         except Exception as e:
             logger.warning("Failed to load Presidio NLP Engine: %s. Falling back to default English Analyzer.", e)
             self.analyzer = AnalyzerEngine()
+
+        # Register the deterministic German business-PII recognizers
+        for recognizer in _build_custom_recognizers():
+            try:
+                self.analyzer.registry.add_recognizer(recognizer)
+            except Exception as e:
+                logger.warning("Failed to register custom recognizer %s: %s", recognizer.name, e)
 
     def encrypt(self, value: str) -> str:
         """Encrypt plain text value using Fernet AES-256."""
@@ -68,27 +142,46 @@ class PIIGateway:
             if not merged:
                 merged.append(res)
                 continue
-            
+
             last = merged[-1]
             # Check for overlap
             if res.start < last.end:
-                # Resolve overlap: keep larger range or higher score
+                # Resolve overlap: prefer the LONGER span (masking "80539 München"
+                # protects more than masking just "München"); tie → higher score.
                 last_len = last.end - last.start
                 res_len = res.end - res.start
-                if res.score > last.score or (res.score == last.score and res_len > last_len):
+                if res_len > last_len or (res_len == last_len and res.score > last.score):
                     merged[-1] = res
             else:
                 merged.append(res)
-                
+
         return merged
 
     def _detect(self, text: str) -> List[RecognizerResult]:
         """Analyze in both English and German (mixed business mail), merge overlaps,
-        and return results sorted right-to-left for offset-safe replacement."""
-        results_de = self.analyzer.analyze(text=text, language="de", entities=["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER"])
-        results_en = self.analyzer.analyze(text=text, language="en", entities=["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER"])
+        and return results sorted right-to-left for offset-safe replacement.
+
+        LOCATION/ORGANIZATION are requested only from the German pass: the
+        English model reads capitalised German nouns ("Betrag", "Sie") as
+        proper nouns and floods the result with false LOC/ORG entities."""
+        en_entities = [e for e in TARGET_ENTITIES if e not in ("LOCATION", "ORGANIZATION")]
+        results_de = self.analyzer.analyze(text=text, language="de", entities=TARGET_ENTITIES)
+        results_en = self.analyzer.analyze(text=text, language="en", entities=en_entities)
+
+        def _is_person_false_positive(res: RecognizerResult) -> bool:
+            if res.entity_type != "PERSON":
+                return False
+            span = text[res.start:res.end].strip()
+            if span.lower() in PERSON_DENYLIST:
+                return True
+            # German formal pronouns capitalised mid-sentence ("senden Sie das
+            # Angebot") routinely fool the NER; a span starting with one is
+            # never a real name.
+            first_word = span.split()[0].lower() if span.split() else ""
+            return first_word in {"sie", "ihnen", "ihre", "ihrer", "ihrem", "wir", "uns"}
 
         merged_results = self._merge_results(results_de, results_en)
+        merged_results = [r for r in merged_results if not _is_person_false_positive(r)]
         merged_results.sort(key=lambda x: x.start, reverse=True)
         return merged_results
 
@@ -110,7 +203,7 @@ class PIIGateway:
         # like the subject) reuses tokens instead of minting conflicting
         # duplicates ([PERSON_1] must never mean two different people).
         tokens_cache: Dict[Tuple[str, str], str] = {}  # (original_value, entity_label) -> token
-        token_counters = {"PERSON": 1, "EMAIL": 1, "PHONE": 1}
+        token_counters = {label: 1 for label in LABEL_MAP.values()}
 
         if mapping_model == PIIMapping:
             existing_stmt = select(mapping_model).where(mapping_model.email_id == record_id)
@@ -226,7 +319,7 @@ class EphemeralPIIScope:
         self._gateway = gateway
         self._value_to_token: Dict[Tuple[str, str], str] = {}
         self._token_to_value: Dict[str, str] = {}
-        self._counters: Dict[str, int] = {"PERSON": 1, "EMAIL": 1, "PHONE": 1}
+        self._counters: Dict[str, int] = {label: 1 for label in LABEL_MAP.values()}
 
     def anonymize(self, text: str) -> str:
         if not text or not text.strip():

@@ -75,7 +75,7 @@ docker compose up -d db redis minio
 cd backend
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python -m spacy download en_core_web_sm && python -m spacy download de_core_news_sm
+python -m spacy download en_core_web_md && python -m spacy download de_core_news_md
 export DATABASE_URL="postgresql+asyncpg://postgres:postgres@localhost:54320/klarlens"
 export REDIS_URL="redis://localhost:63790/0"
 python -m lake.init_db          # create schema + seed admin/rubric
