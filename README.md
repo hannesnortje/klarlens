@@ -2,9 +2,21 @@
 
 **A privacy-first business-intelligence platform with selectable data sovereignty — first data source: email intelligence.**
 
-Data lands in a schema-less **lake**, a two-stage pipeline refines the relevant parts into a query-ready **pool**, and a Lit 3 dashboard presents metrics, triage, and an LLM chat over the data. The first data source is **email**: it scans large mailboxes, evaluates each message with an LLM (online via Gemini, local via Ollama, or hybrid), and surfaces business-opportunity potential — with reversible **PII scrubbing** on any external path.
+Data lands in a schema-less **lake**, a two-stage pipeline refines the relevant parts into a query-ready **pool**, and a Lit 3 dashboard presents metrics, triage, and an LLM chat over the data. The first data source is **email**: it scans large mailboxes, evaluates each message with an LLM (online via Gemini or Anthropic Claude, local via Ollama, or hybrid), and surfaces business-opportunity potential — with reversible **PII scrubbing** on every external path (classification, embeddings, chat, and analytics).
 
 See [`klarlens-plan.md`](./klarlens-plan.md) for the full architecture and roadmap.
+
+---
+
+## What the dashboard does today
+
+- **Triage Inbox** — KPI strip (active opportunities, urgency, classified volume), ingestion-trend and category charts, filterable email list (opportunities / all / unreviewed / archive), detail view with re-hydrated PII, mark-as-reviewed workflow.
+- **AI Opportunity Chat** — ask questions in natural language; retrieval-augmented answers with source citations, plus a text-to-SQL analytics branch that renders live charts/tables from your data.
+- **CRM Leads** — ingest deals, AI opportunity evaluation, review workflow.
+- **Rubrics Config** — edit the classification rubric (categories + opportunity definition) the LLM judges against; activate per schema.
+- **Data Sources** — connect Gmail (OAuth/PKCE), any IMAP server, or local Apple Mail; **Sync Now** (incremental), **Import History** (full-mailbox backfill: batched, deduplicated, cancellable, with optional deferred AI analysis and a later "Process now"), live job tracker with cancel.
+- **AI Settings** — pick the processing mode (online / hybrid / local) and cloud provider (Gemini or Claude), enter API keys (stored encrypted, never displayed again), configure Ollama and test connections — all hot-reloaded, no restarts.
+- **Responsive UI** — works on desktop and phones (mobile hamburger menu); tooltips on every action button.
 
 ---
 
@@ -14,9 +26,10 @@ See [`klarlens-plan.md`](./klarlens-plan.md) for the full architecture and roadm
 SOURCES → LAKE (raw, JSONB) → PIPELINE (Stage A embed/filter → Stage B LLM) → POOL (typed + pgvector) → METRICS/API → Dashboard
 ```
 
-- **Backend** — FastAPI (pure JSON API: REST + WebSocket), Python. JWT auth, async SQLAlchemy, RQ background workers.
+- **Backend** — FastAPI (pure JSON API: REST + WebSocket), Python. JWT auth, async SQLAlchemy, RQ background workers, runtime (DB-stored) LLM settings.
 - **Frontend** — Lit 3 + Vite + TypeScript static SPA (web components, vanilla CSS, no UI framework).
-- **Infra** — Postgres + pgvector (lake `raw` + pool `pool` schemas), Redis (task queue + WS pub/sub), MinIO (object storage), optional Ollama (local LLM).
+- **Infra** — Postgres + pgvector (lake `raw` + pool `pool` schemas), Redis (task queue + WS pub/sub), MinIO (object storage), optional Ollama (local LLM/embeddings).
+- **LLM providers** — Gemini and Anthropic Claude (cloud, behind the PII gateway) and Ollama (local), selectable at runtime in AI Settings.
 
 ---
 
@@ -155,7 +168,26 @@ production use requires Anthropic's commercial terms/DPA, same legal scaffolding
 as for Google. The Anthropic key can only be set in the dashboard — there is
 deliberately no environment fallback.
 
-PII is pseudonymized via Microsoft Presidio (EN/DE) and re-hydrated locally; the token mapping and stored credentials are AES-encrypted at rest.
+### PII anonymisation
+
+Every cloud-bound path is pseudonymised before leaving the machine — Stage B
+classification, the embedding calls, the chat question and RAG context, and the
+analytics (text-to-SQL) branch — and re-hydrated locally, so the dashboard
+always shows real names. Detection (Microsoft Presidio, EN/DE, medium spaCy
+models — configurable up to `_lg`) covers persons, email addresses, phone
+numbers, **IBANs, street addresses & postcodes, German VAT IDs**, and
+locations/organisations, with German salutation/pronoun false-positive guards.
+The token↔value mapping and all stored credentials are AES-256-encrypted at
+rest. Note: pseudonymisation is reversible by design and remains personal data
+under GDPR — cloud modes still need the usual DPA/legal scaffolding.
+
+### macOS / Apple Silicon note
+
+The whole stack runs natively on arm64 (Mac Studio etc.). For **local mode**,
+prefer the native [Ollama macOS app](https://ollama.com) over the Ollama
+container — Docker on macOS gets no GPU, while native Ollama uses Metal. Point
+AI Settings at `http://host.docker.internal:11434` (containerized backend) or
+`http://localhost:11434` (host-run backend).
 
 ---
 
@@ -164,12 +196,12 @@ PII is pseudonymized via Microsoft Presidio (EN/DE) and re-hydrated locally; the
 ```
 klarlens/
 ├── backend/                # FastAPI JSON API (REST + WebSocket)
-│   ├── api/                # routers (emails, crm, rubrics, metrics, sources, jobs, auth), WS, schemas, auth
-│   ├── sources/            # DataSource + email connectors (IMAP, Gmail API, Apple Mail)
-│   ├── lake/               # SQLAlchemy models (raw + pool schemas), DB session, init_db
+│   ├── api/                # routers (emails, crm, rubrics, metrics, sources, jobs, settings, auth), WS, schemas
+│   ├── sources/            # DataSource + email connectors (IMAP, Gmail API, Apple Mail) incl. batched history fetch
+│   ├── lake/               # SQLAlchemy models (raw + pool schemas + app settings), DB session, init_db
 │   ├── pipeline/           # Stage A/B triage, retrieval, analytics (text-to-SQL)
 │   ├── metrics/            # metrics/semantic layer
-│   ├── providers/          # LLMProvider abstraction (Gemini / Ollama / hybrid)
+│   ├── providers/          # LLMProvider abstraction (Gemini / Claude / Ollama / hybrid) + runtime settings
 │   ├── gateway/            # PII scrubbing (Presidio) + shared Fernet crypto
 │   ├── jobs/               # RQ background tasks
 │   ├── alembic/            # database migrations
