@@ -21,9 +21,26 @@ SIMULATED_CHAT_RESPONSE = (
 )
 
 
+# Confidence reported by the keyword fallback. Deliberately LOW: this is a crude
+# heuristic standing in for a real model judgment (no LLM reachable, or it timed
+# out), so it must never masquerade as a confident classification. Anything it
+# surfaces as a lead should be treated as "needs review", not acted on blindly.
+FALLBACK_CONFIDENCE = 0.3
+
+# Strong project-request signals only. Generic marketing words ("offer", "shop")
+# were deliberately removed — they fire on holiday/retail newsletters and produced
+# false-positive "Project Proposal / Lead" leads.
+_OPPORTUNITY_KEYWORDS = (
+    "quote", "quotation", "rfq", "proposal", "projekt", "inquiry", "inquired",
+    "development project", "software project", "scope of work",
+)
+
+
 def rule_based_evaluation(email_body: str) -> StageBEvaluation:
     """Deterministic keyword fallback used when no LLM is reachable (missing key or
-    provider error). Shared by all providers so the simulation logic lives in one place.
+    provider error/timeout). Shared by all providers so the simulation logic lives
+    in one place. Results carry a LOW confidence so the operator knows the LLM did
+    not actually classify the email — see FALLBACK_CONFIDENCE.
     """
     category = "Newsletter / Digest"
     is_opp = False
@@ -33,13 +50,13 @@ def rule_based_evaluation(email_body: str) -> StageBEvaluation:
     action = "None / Archive"
 
     body_lower = email_body.lower()
-    if any(k in body_lower for k in ["quote", "offer", "projekt", "development", "shop", "inquiry", "inquired"]):
+    if any(k in body_lower for k in _OPPORTUNITY_KEYWORDS):
         category = "Project Proposal / Lead"
         is_opp = True
         urg = 4
-        intent = "Sender wants to request a custom software development quote."
-        summary = "Project development proposal inquiry."
-        action = "Schedule a follow-up call with the client."
+        intent = "Possible request for a custom software development quote."
+        summary = "Possible project proposal inquiry (heuristic match)."
+        action = "Review manually to confirm — low-confidence keyword match."
     elif any(k in body_lower for k in ["invoice", "rechnung", "billing", "debited"]):
         category = "Existing Client / Query"
         urg = 3
@@ -60,7 +77,7 @@ def rule_based_evaluation(email_body: str) -> StageBEvaluation:
         urgency=urg,
         summary=summary,
         suggested_action=action,
-        confidence=0.95,
+        confidence=FALLBACK_CONFIDENCE,
     )
 
 
@@ -247,10 +264,14 @@ class OllamaProvider(LLMProvider):
     Ollama Provider running models locally on the machine.
     """
     def __init__(self, ollama_url: Optional[str] = None, model: Optional[str] = None,
-                 embedding_model: Optional[str] = None):
+                 embedding_model: Optional[str] = None, timeout: Optional[float] = None):
         self.ollama_url = (ollama_url or os.getenv("OLLAMA_URL", "http://ollama:11434")).rstrip("/")
         self.model = model or os.getenv("LOCAL_MODEL", "gemma2")
         self.embedding_model = embedding_model or os.getenv("LOCAL_EMBEDDING_MODEL", "all-minilm")
+        # Generous default: local CPU inference of a chat model can take >100s, far
+        # longer than a cloud call. A too-short timeout silently drops every eval to
+        # the keyword fallback. Override with OLLAMA_TIMEOUT (seconds).
+        self.timeout = timeout if timeout is not None else float(os.getenv("OLLAMA_TIMEOUT", "180"))
 
     async def get_embedding(self, text: str) -> List[float]:
         if not text.strip():
@@ -309,7 +330,7 @@ class OllamaProvider(LLMProvider):
         try:
             import httpx
             import json
-            async with httpx.AsyncClient(timeout=45.0) as client:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
                 resp = await client.post(
                     f"{ollama_url}/api/generate",
                     json={
@@ -344,7 +365,7 @@ class OllamaProvider(LLMProvider):
         try:
             import httpx
             import json
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
                 async with client.stream(
                     "POST",
                     f"{ollama_url}/api/generate",
@@ -373,7 +394,7 @@ class OllamaProvider(LLMProvider):
 
         try:
             import httpx
-            async with httpx.AsyncClient(timeout=45.0) as client:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
                 resp = await client.post(
                     f"{ollama_url}/api/generate",
                     json={

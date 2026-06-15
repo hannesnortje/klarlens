@@ -92,6 +92,30 @@ async def test_runtime_provider_switches_with_settings(monkeypatch):
     assert first is second
 
 
+def test_rule_based_fallback_reports_low_confidence():
+    # The heuristic fallback runs when the LLM is unreachable or times out. It
+    # must not masquerade as a confident model judgment — even when it does match
+    # a real lead, the confidence has to stay low so the operator knows to review.
+    result = rule_based_evaluation("We would like a quote for a development project.")
+    assert result.is_business_opportunity is True   # still catches obvious leads
+    assert result.confidence <= 0.5                  # but clearly low-confidence
+
+
+def test_rule_based_fallback_ignores_generic_marketing_keywords():
+    # Generic marketing words must not fabricate a project lead. This is exactly
+    # the false-positive class observed in production (holiday/shop newsletters
+    # surfacing as "Project Proposal / Lead").
+    result = rule_based_evaluation("Special summer offer! Visit our online shop today.")
+    assert result.is_business_opportunity is False
+    assert result.category != "Project Proposal / Lead"
+
+
+def test_ollama_provider_eval_timeout_is_configurable():
+    # CPU inference can take >100s; the default must be generous, and overridable.
+    assert OllamaProvider().timeout >= 120
+    assert OllamaProvider(timeout=240).timeout == 240
+
+
 @pytest.mark.asyncio
 async def test_runtime_config_ollama_values_flow_into_provider():
     runtime_config.set_overrides({
